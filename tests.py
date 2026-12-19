@@ -27,6 +27,20 @@ class Tests(unittest.TestCase):
             z.writestr("conversations.json",encode([fixture(n)]));z.writestr("file-img-pic.png",PNG);z.writestr("file-doc-doc.txt",b"attachment-test")
         c,e=import_export(f,self.a);self.assertEqual(c["failed"],0,e)
         return next(self.a.records()),f
+    def test_browser_selection_no_brand_fallback(self):
+        from unittest.mock import patch
+        from browser import browser_options,start_context
+        with patch("browser.os.name","nt"),patch("browser.os.environ",{}):
+            self.assertEqual(browser_options("Google Chrome"),[{"channel":"chrome"}])
+            self.assertEqual(browser_options("Microsoft Edge"),[{"channel":"msedge"}])
+            self.assertEqual([x["channel"] for x in browser_options()],["chrome","msedge"])
+            class Broken:
+                def launch_persistent_context(self,*a,**kw):
+                    self.called=kw["channel"];raise RuntimeError("not installed")
+            class Mock:chromium=Broken()
+            m=Mock()
+            with self.assertRaises(RuntimeError):start_context(m,self.root/"profile","Google Chrome")
+            self.assertEqual(m.chromium.called,"chrome")
     def test_import_incremental_and_branches(self):
         r,f=self.load();self.assertEqual(len(r["messages"]),350);self.assertEqual(r["expected_count"],350)
         self.assertIn("alt",r["raw"]["mapping"]);self.assertEqual(self.a.validate(r),[])

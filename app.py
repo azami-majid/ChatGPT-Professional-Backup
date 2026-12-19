@@ -12,7 +12,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__();self.title("ChatGPT Professional Backup | "+VERSION);self.geometry("1130x730");self.minsize(890,575)
         self.configure(bg="#edf3f5");self.q=queue.Queue();self.busy=False;self.event=threading.Event();self.cancel=threading.Event();self.records=[];self.visible=[];self.capture_ready=False
-        self.archive=Archive(BASE/"Archive");self.profile=BASE/"BrowserProfile"
+        self.archive=Archive(BASE/"Archive")
         style=ttk.Style(self);style.theme_use("clam");style.configure("TButton",padding=8,font=("Tahoma",10));style.configure("Treeview",rowheight=31,font=("Tahoma",10));style.configure("Treeview.Heading",font=("Tahoma",10,"bold"));style.configure("TFrame",background="#edf3f5");style.configure("TLabel",background="#edf3f5",foreground="#173543")
         header=tk.Frame(self,bg="#163e4d",padx=20,pady=14);header.pack(fill="x")
         tk.Label(header,text="ChatGPT Professional Backup",font=("Segoe UI",22,"bold"),bg="#163e4d",fg="white").pack(anchor="w")
@@ -23,6 +23,12 @@ class App(tk.Tk):
             b=ttk.Button(bar,text=txt,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
         self.capture_btn=ttk.Button(bar,text="ذخیره گفتگوی باز",command=self.request_capture,state="disabled");self.capture_btn.pack(side="left",padx=3)
         self.stop_btn=ttk.Button(bar,text="لغو انتظار",command=self.cancel_capture,state="disabled");self.stop_btn.pack(side="left",padx=3)
+        browserbar=ttk.Frame(self,padding=(15,0,15,7));browserbar.pack(fill="x")
+        ttk.Label(browserbar,text="مرورگر ذخیره گفتگو:").pack(side="left",padx=(0,8))
+        self.browser_choice=tk.StringVar(value="Google Chrome")
+        self.browser_select=ttk.Combobox(browserbar,textvariable=self.browser_choice,values=("Google Chrome","Microsoft Edge"),state="readonly",width=20)
+        self.browser_select.pack(side="left")
+        ttk.Label(browserbar,text="پروفایل جداگانه • بدون تغییر مرورگر پیش‌فرض ویندوز").pack(side="left",padx=12)
         self.folder=tk.StringVar(value=str(self.archive.root));ttk.Label(self,textvariable=self.folder,padding=(18,1)).pack(fill="x")
         searchbar=ttk.Frame(self,padding=(15,5));searchbar.pack(fill="x");ttk.Label(searchbar,text="جستجو در عنوان و متن:").pack(side="left")
         self.query=tk.StringVar();entry=ttk.Entry(searchbar,textvariable=self.query,font=("Tahoma",11));entry.pack(side="left",fill="x",expand=True,padx=10);self.query.trace_add("write",lambda *a:self.filter())
@@ -45,6 +51,7 @@ class App(tk.Tk):
         if self.busy:return
         self.busy=True
         for b in self.buttons:b.config(state="disabled")
+        self.browser_select.config(state="disabled")
         def run():
             try:self.q.put(("done",f()))
             except Exception as e:self.q.put(("error",str(e)))
@@ -61,6 +68,7 @@ class App(tk.Tk):
                 elif k in ("done","error"):
                     self.busy=False;self.capture_ready=False;self.capture_btn.config(state="disabled");self.stop_btn.config(state="disabled")
                     for b in self.buttons:b.config(state="normal")
+                    self.browser_select.config(state="readonly")
                     self.refresh();self.status.set(v or "آماده")
                     if k=="error":messagebox.showerror("خطا",v)
         except queue.Empty:pass
@@ -94,10 +102,14 @@ class App(tk.Tk):
         self.job(run)
     def open_chat(self):
         self.event.clear();self.cancel.clear()
+        choice=self.browser_choice.get()
+        # Preserve the previous Edge login/profile; Chrome gets a separate profile.
+        profile=BASE/("BrowserProfile-Chrome" if choice=="Google Chrome" else "BrowserProfile")
+        self.status.set("در حال باز کردن "+choice+" ...")
         def run():
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
-                ctx=start_context(p,self.profile)
+                ctx=start_context(p,profile,choice)
                 try:
                     page=ctx.pages[0] if ctx.pages else ctx.new_page()
                     page.goto("https://chatgpt.com/",wait_until="domcontentloaded",timeout=60000)
@@ -168,6 +180,19 @@ def smoke_test(report):
             pdf=export_pdf(r,a,root/"smoke.pdf")
             assert pdf.read_bytes().startswith(b"%PDF")
             result["pdf"]="PASS"
+            if os.name=="nt":
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as p:
+                    for choice in ("Google Chrome","Microsoft Edge"):
+                        ctx=start_context(p,root/("chrome" if choice=="Google Chrome" else "edge"),choice,headless=True)
+                        try:
+                            page=ctx.pages[0] if ctx.pages else ctx.new_page()
+                            page.set_content("<title>Browser smoke test</title>")
+                            assert page.title()=="Browser smoke test"
+                            ua=page.evaluate("navigator.userAgent")
+                            assert ("Edg/" in ua) == (choice=="Microsoft Edge"),ua
+                            result[choice]="PASS"
+                        finally:ctx.close()
             gui=tk.Tk();gui.withdraw();gui.update_idletasks();gui.destroy()
             result["tk"]="PASS"
         result["status"]="PASS"

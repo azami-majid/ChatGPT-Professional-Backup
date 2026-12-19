@@ -10,3 +10,5 @@ BrowserProfile/
 *.spec
 PACKAGED-SMOKE-REPORT.json
 WINDOWS-TEST-REPORT.txt
+
+BrowserProfile-Chrome/

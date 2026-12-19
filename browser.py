@@ -61,20 +61,34 @@ FETCH = r"""async ({src,maxBytes})=>{
     return await new Promise(resolve=>{const f=new FileReader();f.onload=()=>resolve({data:f.result});f.onerror=()=>resolve({error:'Read error'});f.readAsDataURL(blob)});
   }catch(e){return {error:String(e).replace(/https?:\/\/\S+/g,'[URL]')}}
 }"""
-def browser_options():
+def browser_options(choice="Auto"):
+    if choice not in ("Auto","Google Chrome","Microsoft Edge"):
+        raise ValueError("Invalid browser selection")
     if os.name=="nt":
-        return [{"channel":"msedge"},{"channel":"chrome"}]
-    for name in ("chromium","google-chrome","microsoft-edge"):
-        p=shutil.which(name)
-        if p:return [{"executable_path":p,"args":["--no-sandbox"]}]
-    return [{}]
+        brands=["Google Chrome","Microsoft Edge"] if choice=="Auto" else [choice]
+        opts=[]
+        for brand in brands:
+            is_chrome=brand=="Google Chrome"
+            opts.append({"channel":"chrome" if is_chrome else "msedge"})
+            relative=Path("Google/Chrome/Application/chrome.exe" if is_chrome else "Microsoft/Edge/Application/msedge.exe")
+            for var in ("LOCALAPPDATA","ProgramFiles","ProgramFiles(x86)"):
+                base=os.environ.get(var)
+                if base and (Path(base)/relative).is_file():
+                    opts.append({"executable_path":str(Path(base)/relative)})
+        return opts
+    names={"Auto":("chromium","google-chrome","microsoft-edge"),"Google Chrome":("google-chrome","google-chrome-stable"),"Microsoft Edge":("microsoft-edge","microsoft-edge-stable")}[choice]
+    for name in names:
+        path=shutil.which(name)
+        if path:return [{"executable_path":path,"args":["--no-sandbox"]}]
+    return [{}] if choice=="Auto" else []
 
-def start_context(p, profile):
+def start_context(p, profile, choice="Auto", headless=False):
     errors=[]
-    for opts in browser_options():
-        try:return p.chromium.launch_persistent_context(str(profile),headless=False,**opts)
+    for opts in browser_options(choice):
+        try:return p.chromium.launch_persistent_context(str(profile),headless=headless,**opts)
         except Exception as e:errors.append(str(e))
-    raise RuntimeError("Edge/Chrome not available. Install Microsoft Edge. "+str(errors[-1])[:500])
+    detail=errors[-1][:400] if errors else "Executable not found"
+    raise RuntimeError(f"مرورگر {choice} اجرا نشد. نصب بودن آن را بررسی کنید. مرورگر دیگری بدون اجازه باز نمی‌شود.\n{detail}")
 def start_headless(p):
     errors=[]
     for opts in browser_options():
