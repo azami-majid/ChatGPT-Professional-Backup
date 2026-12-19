@@ -43,16 +43,22 @@ class App(tk.Tk):
         family,size=load_font_settings(self.settings_path)
         self.font_family=tk.StringVar(value=family);self.font_size=tk.StringVar(value=str(size))
         style=ttk.Style(self);style.theme_use("clam");style.configure("TButton",padding=8,font=("Tahoma",10));style.configure("Treeview",rowheight=31,font=("Tahoma",10));style.configure("Treeview.Heading",font=("Tahoma",10,"bold"));style.configure("TFrame",background="#edf3f5");style.configure("TLabel",background="#edf3f5",foreground="#173543")
-        header=tk.Frame(self,bg="#163e4d",padx=20,pady=14);header.pack(fill="x")
+        # Fixed-height header and footer; only the centre is stretchable.
+        self.grid_columnconfigure(0,weight=1)
+        self.grid_rowconfigure(1,weight=1,minsize=60)
+        top=ttk.Frame(self);top.grid(row=0,column=0,sticky="ew")
+        footer=ttk.Frame(self);footer.grid(row=2,column=0,sticky="ew")
+        self.footer=footer
+        header=tk.Frame(top,bg="#163e4d",padx=20,pady=14);header.pack(fill="x")
         tk.Label(header,text="ChatGPT Professional Backup",font=("Segoe UI",22,"bold"),bg="#163e4d",fg="white").pack(anchor="e")
         tk.Label(header,text="آرشیو محلی مکالمات  |  Portable • Local • Offline",font=("Tahoma",11),bg="#163e4d",fg="#c7e5e3").pack(anchor="e")
-        bar=ttk.Frame(self,padding=(14,10));bar.pack(fill="x")
+        bar=ttk.Frame(top,padding=(14,10));bar.pack(fill="x")
         self.buttons=[]
         for txt,fn in [("باز کردن ChatGPT (مرورگر اصلی)",self.open_default),("Import ZIP / JSON",self.import_file),("انتخاب پوشه آرشیو",self.change_folder),("باز کردن پوشه",self.open_folder)]:
             b=ttk.Button(bar,text=txt,command=fn);b.pack(side="right",padx=3);self.buttons.append(b)
         self.capture_btn=ttk.Button(bar,text="ذخیره گفتگوی باز",command=self.request_capture,state="disabled");self.capture_btn.pack(side="right",padx=3)
         self.stop_btn=ttk.Button(bar,text="لغو انتظار",command=self.cancel_capture,state="disabled");self.stop_btn.pack(side="right",padx=3)
-        browserbar=ttk.Frame(self,padding=(15,0,15,7));browserbar.pack(fill="x")
+        browserbar=ttk.Frame(top,padding=(15,0,15,7));browserbar.pack(fill="x")
         ttk.Label(browserbar,text="حالت خودکار اختیاری:").pack(side="right",padx=(8,0))
         self.browser_choice=tk.StringVar(value="Google Chrome")
         self.browser_select=ttk.Combobox(browserbar,textvariable=self.browser_choice,values=("Google Chrome","Microsoft Edge"),state="readonly",width=20)
@@ -60,25 +66,25 @@ class App(tk.Tk):
         b=ttk.Button(browserbar,text="باز کردن پروفایل اختصاصی (خودکار)",command=self.open_chat)
         b.pack(side="right",padx=8);self.buttons.append(b)
         ttk.Label(browserbar,text="نشست جداگانه").pack(side="right",padx=4)
-        manualbar=ttk.Frame(self,padding=(15,0,15,7));manualbar.pack(fill="x")
+        manualbar=ttk.Frame(top,padding=(15,0,15,7));manualbar.pack(fill="x")
         ttk.Label(manualbar,text="حالت پروفایل اصلی:").pack(side="right",padx=(8,0))
         for txt,fn in [("راهنما و نصب نشانک",self.install_bookmark),("کپی نشانک",self.copy_bookmark),("وارد کردن فایل ذخیره‌شده",self.import_file)]:
             b=ttk.Button(manualbar,text=txt,command=fn);b.pack(side="right",padx=3);self.buttons.append(b)
-        self.folder=tk.StringVar(value=str(self.archive.root));ttk.Label(self,textvariable=self.folder,padding=(18,1),anchor="e").pack(fill="x")
-        searchbar=ttk.Frame(self,padding=(15,5));searchbar.pack(fill="x");ttk.Label(searchbar,text="جستجو در عنوان و متن:").pack(side="right")
+        self.folder=tk.StringVar(value=str(self.archive.root));ttk.Label(top,textvariable=self.folder,padding=(18,1),anchor="e").pack(fill="x")
+        searchbar=ttk.Frame(top,padding=(15,5));searchbar.pack(fill="x");ttk.Label(searchbar,text="جستجو در عنوان و متن:").pack(side="right")
         self.query=tk.StringVar();entry=ttk.Entry(searchbar,textvariable=self.query,font=("Tahoma",11),justify="right");entry.pack(side="right",fill="x",expand=True,padx=10);self.query.trace_add("write",lambda *a:self.filter())
         self.count=tk.StringVar();ttk.Label(searchbar,textvariable=self.count).pack(side="left")
-        body=ttk.Panedwindow(self,orient="horizontal");body.pack(fill="both",expand=True,padx=15,pady=5)
+        body=ttk.Panedwindow(self,orient="horizontal");body.grid(row=1,column=0,sticky="nsew",padx=15,pady=5);self.body=body
         left=ttk.Frame(body);right=ttk.Frame(body);body.add(left,weight=3);body.add(right,weight=2)
-        self.tree=ttk.Treeview(left,columns=("name","count","source"),show="headings",selectmode="browse")
+        self.tree=ttk.Treeview(left,columns=("name","count","source"),show="headings",selectmode="browse",height=8)
         for col,txt,w in [("name","Conversation / گفتگو",300),("count","پیام",65),("source","Source",125)]:self.tree.heading(col,text=txt,anchor="e");self.tree.column(col,width=w,anchor="e")
         ys=ttk.Scrollbar(left,orient="vertical",command=self.tree.yview);self.tree.configure(yscrollcommand=ys.set);ys.pack(side="right",fill="y");self.tree.pack(fill="both",expand=True)
         self.tree.bind("<<TreeviewSelect>>",self.show_details);self.tree.bind("<Double-1>",lambda e:self.preview())
-        self.details=tk.Text(right,wrap="word",font=(family,size),padx=16,pady=12,bg="white",fg="#173543",relief="flat")
+        self.details=tk.Text(right,wrap="word",width=36,height=8,font=(family,size),padx=16,pady=12,bg="white",fg="#173543",relief="flat")
         self.detail_scroll=ttk.Scrollbar(right,orient="vertical",command=self.details.yview)
         self.detail_scroll.pack(side="right",fill="y");self.details.configure(yscrollcommand=self.detail_scroll.set);self.details.pack(fill="both",expand=True)
         self.details.tag_configure("rtl",justify="right");self.details.configure(state="disabled")
-        fontbar=ttk.Frame(self,padding=(15,5));fontbar.pack(fill="x")
+        fontbar=ttk.Frame(footer,padding=(15,5));fontbar.pack(fill="x");self.fontbar=fontbar
         ttk.Label(fontbar,text="فونت نمایش و خروجی:").pack(side="right",padx=4)
         families=sorted({x for x in tkfont.families(self) if not x.startswith("@")} | {family,"Tahoma"},key=str.casefold)
         self.font_select=ttk.Combobox(fontbar,textvariable=self.font_family,values=families,state="readonly",width=27,justify="right")
@@ -88,10 +94,16 @@ class App(tk.Tk):
         self.size_select.pack(side="right",padx=4)
         self.font_select.bind("<<ComboboxSelected>>",self.change_font);self.size_select.bind("<<ComboboxSelected>>",self.change_font)
         ttk.Label(fontbar,text="HTML / PDF / ZIP").pack(side="right",padx=8)
-        actions=ttk.Frame(self,padding=(15,7));actions.pack(fill="x")
-        for txt,fn in [("نمایش HTML",self.preview),("HTML",lambda:self.export("html")),("PDF",lambda:self.export("pdf")),("JSON",lambda:self.export("json")),("ZIP",lambda:self.export("zip")),("اعتبارسنجی",self.verify)]:
-            b=ttk.Button(actions,text=txt,command=fn);b.pack(side="right",padx=3);self.buttons.append(b)
-        self.status=tk.StringVar(value="آماده");ttk.Label(self,textvariable=self.status,padding=(15,8),wraplength=1050,anchor="e",justify="right").pack(fill="x")
+        actions=ttk.Frame(footer,padding=(15,7));actions.pack(fill="x");self.actions=actions;self.action_buttons=[]
+        for i,(txt,fn) in enumerate([("نمایش HTML",self.preview),("HTML",lambda:self.export("html")),("PDF",lambda:self.export("pdf")),("JSON",lambda:self.export("json")),("ZIP",lambda:self.export("zip")),("اعتبارسنجی",self.verify)]):
+            col=5-i
+            actions.columnconfigure(col,weight=1,uniform="export")
+            b=ttk.Button(actions,text=txt,command=fn)
+            b.grid(row=0,column=col,sticky="ew",padx=3);self.buttons.append(b);self.action_buttons.append(b)
+        self.status=tk.StringVar(value="آماده")
+        # A long status must not push the toolbar outside the window.
+        self.status_label=ttk.Label(footer,textvariable=self.status,padding=(15,8),anchor="e",justify="right")
+        self.status_label.pack(fill="x")
         self.protocol("WM_DELETE_WINDOW",self.close);self.refresh();self.after(100,self.poll)
     def log(self,s):self.q.put(("status",str(s)))
     def job(self,f):
@@ -274,8 +286,29 @@ def smoke_test(report):
             assert "SmokeStart" in gui.details.get("1.0","end") and "SmokeEnd" in gui.details.get("1.0","end")
             gui.font_family.set("Arial");gui.font_size.set("15");gui.change_font()
             assert load_font_settings(gui.settings_path)==("Arial",15)
+            # Exercise the actual mapped GUI (the old withdrawn smoke test
+            # could not detect clipped bottom controls).
+            gui.deiconify()
+            layouts=[]
+            for w,h in ((1190,780),(1000,620),(1000,840),(1190,680)):
+                gui.geometry(f"{w}x{h}+0+0")
+                gui.update_idletasks();gui.update()
+                bottom=gui.winfo_rooty()+gui.winfo_height()
+                right_edge=gui.winfo_rootx()+gui.winfo_width()
+                widgets=[gui.font_select,gui.size_select,*gui.action_buttons,gui.status_label]
+                for widget in widgets:
+                    assert widget.winfo_ismapped(),str(widget)+" not mapped"
+                    assert widget.winfo_height()>=widget.winfo_reqheight()-1,(str(widget),widget.winfo_height(),widget.winfo_reqheight())
+                    assert widget.winfo_rooty()+widget.winfo_height()<=bottom,(str(widget),"below window")
+                    assert widget.winfo_rootx()+widget.winfo_width()<=right_edge+1,(str(widget),"outside window")
+                assert gui.body.winfo_rooty()+gui.body.winfo_height()<=gui.footer.winfo_rooty()+1
+                assert all(widget.winfo_width()>=widget.winfo_reqwidth()-1 for widget in gui.action_buttons)
+                layouts.append({"size":[gui.winfo_width(),gui.winfo_height()],"footer_height":gui.footer.winfo_height(),"buttons":len(gui.action_buttons)})
+            gui.font_size.set("32");gui.change_font();gui.update_idletasks()
+            gui.update()
+            assert all(b.winfo_ismapped() and b.winfo_height()>=b.winfo_reqheight()-1 for b in gui.action_buttons)
             gui.destroy()
-            result["tk"]="PASS";result["full_preview"]="PASS";result["font_settings"]="PASS"
+            result["tk"]="PASS";result["full_preview"]="PASS";result["font_settings"]="PASS";result["footer_layout"]="PASS";result["layout_sizes"]=layouts
         result["status"]="PASS"
     except Exception:
         result["error"]=traceback.format_exc()
