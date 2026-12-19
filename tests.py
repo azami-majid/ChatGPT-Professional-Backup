@@ -41,6 +41,61 @@ class Tests(unittest.TestCase):
             m=Mock()
             with self.assertRaises(RuntimeError):start_context(m,self.root/"profile","Google Chrome")
             self.assertEqual(m.chromium.called,"chrome")
+    def test_manual_import_integrity(self):
+        from core import digest
+        hash_value=digest(PNG)
+        a={"hash":hash_value,"mime":"image/png","size":len(PNG),"data":base64.b64encode(PNG).decode()}
+        data={"format":"cgpb-browser-capture-v1","id":"manual-fixture","title":"گفتگوی آزمایشی","observed_count":1,"passes_agree":True,"scroll_complete":True,"warnings":[],"assets":{hash_value:a},"messages":[{"id":"m1","role":"assistant","text":"سلام","html":'<p>سلام</p><img src="image-0" alt="fixture"><script>alert(1)</script>',"assets":[{"hash":hash_value,"mime":"image/png","size":len(PNG),"name":"fixture.png","source":"image-0"}]}]}
+        f=self.root/"manual.json";f.write_bytes(encode(data))
+        result,_=import_export(f,self.a);self.assertEqual(result["saved"],1)
+        record=next(self.a.records());self.assertEqual(record["status"],"unverified-browser")
+        self.assertEqual(self.a.asset_bytes(record["messages"][0]["assets"][0]),PNG)
+        content=render(record,self.a,self.root/"view.html").read_text(encoding="utf-8")
+        self.assertIn("data:image/png;base64,",content);self.assertNotIn("alert(1)",content)
+        data["observed_count"]=2;f.write_bytes(encode(data))
+        with self.assertRaises(ValueError):import_export(f,self.a)
+        data["observed_count"]=1;a["data"]=base64.b64encode(b"tamper").decode();f.write_bytes(encode(data))
+        with self.assertRaises(ValueError):import_export(f,self.a)
+    def test_default_profile_bookmark_download(self):
+        from playwright.sync_api import sync_playwright
+        from manual import bookmarklet,write_bookmark_guide
+        from browser import start_headless
+        with sync_playwright() as p:
+            try:b=start_headless(p,"Google Chrome" if os.name=="nt" else "Auto")
+            except RuntimeError:
+                if os.getenv("REQUIRE_BROWSER_TESTS")!="1":self.skipTest("Browser executable unavailable in test host")
+                raise
+            try:
+                page=b.new_page(viewport={"width":900,"height":600},accept_downloads=True)
+                payload=base64.b64encode(PNG).decode()
+                html="""<title>Manual fixture</title><div id="scroll" style="height:500px;overflow:auto"><div id="pad" style="height:24000px;position:relative"></div></div><script>
+                const scroll=document.getElementById('scroll'), pad=document.getElementById('pad');
+                function show(){let first=Math.max(0,Math.floor(scroll.scrollTop/120)-3);pad.innerHTML='';for(let i=first;i<Math.min(200,first+20);i++){let el=document.createElement('article');el.style='position:absolute;top:'+(i*120)+'px;height:120px';el.innerHTML='<div data-message-author-role="'+(i%2?'assistant':'user')+'" data-message-id="msg'+i+'"><p>Manual '+i+'</p>'+(i===0?'<img alt="fixture.png" src="data:image/png;base64,PNG_DATA"><a download="fixture.txt" href="/files/fixture.txt">Attachment</a>':'')+'</div>';pad.append(el)}}scroll.onscroll=show;show();</script>""".replace("PNG_DATA",payload)
+                def respond(route):
+                    url=route.request.url
+                    if url=="https://chatgpt.com/c/manual-fixture":route.fulfill(status=200,content_type="text/html; charset=utf-8",body=html)
+                    elif url=="https://chatgpt.com/files/fixture.txt":route.fulfill(status=200,content_type="text/plain",body="fixture attachment")
+                    else:route.abort()
+                page.route("**/*",respond)
+                page.goto("https://chatgpt.com/c/manual-fixture")
+                guide=write_bookmark_guide(self.root/"install.html");self.assertIn("javascript:",guide.read_text(encoding="utf-8"))
+                # Execute the real javascript URL by a user-like click. The fixture
+                # is intercepted locally; no real ChatGPT account is accessed.
+                page.evaluate("(url)=>{let a=document.createElement('a');a.id='launch-bookmark';a.textContent='Run bookmark';a.href=url;document.body.prepend(a)}",bookmarklet())
+                page.locator("#launch-bookmark").click()
+                page.locator("#cgpb-download").wait_for(timeout=150000)
+                with page.expect_download(timeout=30000) as dl:page.locator("#cgpb-download").click()
+                f=self.root/"browser-capture.json";dl.value.save_as(str(f))
+                data=json.loads(f.read_bytes());self.assertEqual(data["observed_count"],200)
+                self.assertEqual([m["id"] for m in data["messages"]],["msg"+str(i) for i in range(200)])
+                self.assertTrue(data["passes_agree"]);self.assertTrue(data["scroll_complete"])
+                result,_=import_export(f,self.a);self.assertEqual(result["saved"],1)
+                record=next(self.a.records());self.assertEqual(len(record["messages"]),200)
+                self.assertEqual(len(record["messages"][0]["assets"]),2)
+                self.assertEqual(self.a.validate(record),[])
+                self.assertIn("data:image/png;base64,",render(record,self.a,self.root/"manual.html").read_text(encoding="utf-8"))
+                print("Bookmark download and import: 200/200 messages, two verified assets, both passes agree.")
+            finally:b.close()
     def test_import_incremental_and_branches(self):
         r,f=self.load();self.assertEqual(len(r["messages"]),350);self.assertEqual(r["expected_count"],350)
         self.assertIn("alt",r["raw"]["mapping"]);self.assertEqual(self.a.validate(r),[])

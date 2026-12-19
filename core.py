@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit, quote
 from datetime import datetime
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 MAX_ASSET = 100 * 1024 * 1024
 IMAGE_TYPES = {"image/png","image/jpeg","image/gif","image/webp","image/bmp","image/avif"}
 def digest(b): return hashlib.sha256(b).hexdigest()
@@ -121,8 +121,66 @@ def convert_export(conv, archive, members, read_member):
             "expected_count":expected,"warnings":list(dict.fromkeys(warnings)),"raw":conv,
             "branch_nodes":len(mapping),"status":"export-branch" if path and not any("chain" in w or "current_node" in w for w in warnings) else "unverified"}
 
+def import_browser_capture(data,archive,progress=lambda s:None):
+    """Validate a local bookmark capture, rehash assets and sanitize stored HTML."""
+    if not isinstance(data,dict) or data.get("format")!="cgpb-browser-capture-v1":
+        raise ValueError("Unsupported browser capture")
+    cid=data.get("id")
+    if not isinstance(cid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}",cid):raise ValueError("Invalid conversation ID")
+    title=data.get("title")
+    if not isinstance(title,str):raise ValueError("Invalid title")
+    items=data.get("messages")
+    if not isinstance(items,list) or not items or len(items)>100000:raise ValueError("Invalid message list")
+    if data.get("observed_count")!=len(items):raise ValueError("Browser capture count mismatch")
+    table=data.get("assets",{})
+    if not isinstance(table,dict):raise ValueError("Invalid asset table")
+    warnings=[str(x)[:500] for x in data.get("warnings",[])[:500]] if isinstance(data.get("warnings",[]),list) else []
+    warnings.append("Bookmark capture: visible browser messages only; server count is not verified.")
+    if data.get("passes_agree") is not True: warnings.append("The two browser passes did not agree.")
+    if data.get("scroll_complete") is not True: warnings.append("The browser scan did not confirm both endpoints.")
+    blobs={};total=0
+    for hash_value,a in table.items():
+        if not isinstance(hash_value,str) or not re.fullmatch(r"[a-f0-9]{64}",hash_value) or not isinstance(a,dict):raise ValueError("Invalid browser asset key")
+        mime=a.get("mime","")
+        if not isinstance(mime,str) or not re.fullmatch(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*",mime):raise ValueError("Invalid browser asset MIME")
+        value=a.get("data")
+        if not isinstance(value,str) or len(value)>36*1024*1024:raise ValueError("Browser asset exceeds 25 MB")
+        raw=base64.b64decode(value,validate=True)
+        total+=len(raw)
+        if len(raw)>25*1024*1024 or total>100*1024*1024:raise ValueError("Browser asset limit exceeded")
+        if a.get("size")!=len(raw) or digest(raw)!=hash_value:raise ValueError("Browser asset SHA-256 or size mismatch")
+        blobs[hash_value]=(raw,mime)
+    messages=[]; seen=set()
+    for i,m in enumerate(items):
+        if not isinstance(m,dict) or not isinstance(m.get("id"),str) or not m["id"] or len(m["id"])>500 or m["id"] in seen:raise ValueError("Missing or repeated browser message ID")
+        seen.add(m["id"])
+        if m.get("role") not in ("user","assistant") or not isinstance(m.get("text"),str) or not isinstance(m.get("html"),str):raise ValueError("Invalid browser message")
+        refs=m.get("assets",[])
+        if not isinstance(refs,list):raise ValueError("Invalid message assets")
+        saved=[]; keys=set()
+        for a in refs:
+            if not isinstance(a,dict) or not isinstance(a.get("hash"),str) or a["hash"] not in blobs:raise ValueError("Browser asset reference missing")
+            raw,mime=blobs[a["hash"]]
+            if a.get("size")!=len(raw) or a.get("mime")!=mime:raise ValueError("Browser asset reference mismatch")
+            ref=archive.asset(raw,safe_name(a.get("name") or "attachment"),mime)
+            key=a.get("source")
+            if isinstance(key,str) and re.fullmatch(r"image-\d+",key) and mime in IMAGE_TYPES:ref["source"]=key;keys.add(key)
+            saved.append(ref)
+        messages.append({"id":m["id"],"role":m["role"],"text":m["text"],"html":clean(m["html"],placeholder_keys=keys),"assets":saved})
+        if i%100==0:progress(f"Importing browser capture: {i+1}/{len(items)}")
+    record={"id":cid,"title":title[:1000],"source":"default-browser-bookmark","status":"unverified-browser","expected_count":None,"observed_count":len(messages),"passes_agree":data.get("passes_agree") is True,"scroll_complete":data.get("scroll_complete") is True,"warnings":list(dict.fromkeys(warnings)),"messages":messages}
+    issues=archive.validate(record)
+    if issues:raise ValueError("Capture validation failed: "+"; ".join(issues))
+    outcome=archive.save(record)
+    return {"saved":int(outcome=="saved"),"unchanged":int(outcome=="unchanged"),"failed":0},[]
+
 def import_export(path,archive,progress=lambda s:None):
     path=Path(path)
+    if not zipfile.is_zipfile(path) and path.suffix.casefold()==".json":
+        if path.stat().st_size>512*1024*1024:raise ValueError("JSON exceeds 512 MB")
+        data=json.loads(path.read_bytes())
+        if isinstance(data,dict) and data.get("format")=="cgpb-browser-capture-v1":
+            return import_browser_capture(data,archive,progress)
     def handle(data,members,reader):
         if isinstance(data,dict): data=data.get("conversations",[data])
         if not isinstance(data,list): raise ValueError("Unsupported export JSON")
@@ -192,8 +250,8 @@ class Cleaner(HTMLParser):
     allowed=set("p div span section article h1 h2 h3 h4 h5 h6 pre code strong b em i u s del blockquote ul ol li table thead tbody tfoot tr th td hr br a img sup sub details summary dl dt dd kbd mark".split())
     void={"img","hr","br"}
     blocked={"script","style","iframe","object","embed","svg","math","form","button","textarea","input","video","audio","canvas","noscript"}
-    def __init__(self,images=None):
-        super().__init__(convert_charrefs=True); self.out=[]; self.skip=[]; self.open=[]; self.images=images or {}
+    def __init__(self,images=None,placeholder_keys=()):
+        super().__init__(convert_charrefs=True); self.out=[]; self.skip=[]; self.open=[]; self.images=images or {};self.placeholder_keys=set(placeholder_keys)
     def handle_starttag(self,tag,attrs):
         if self.skip:
             if tag in self.blocked and tag not in {"input","embed"}: self.skip.append(tag)
@@ -205,7 +263,10 @@ class Cleaner(HTMLParser):
         a=dict(attrs); safe=[]
         if tag=="a" and http_url(a.get("href","")): safe.append(("href",http_url(a["href"])));safe.append(("rel","noreferrer noopener"))
         if tag=="img":
-            src=self.images.get(a.get("src",""),"")
+            key=a.get("src","")
+            if key in self.placeholder_keys and re.fullmatch(r"image-\d+",key):
+                self.out.append('<img src="'+esc(key)+'" alt="'+esc(a.get("alt",""))+'">');return
+            src=self.images.get(key,"")
             if not src or not re.match(r"^data:image/(png|jpeg|gif|webp|bmp|avif);base64,[A-Za-z0-9+/=]+$",src):
                 self.out.append("[Image unavailable: "+esc(a.get("alt",""))+"]");return
             safe.extend([("src",src),("alt",a.get("alt",""))])
@@ -229,8 +290,8 @@ class Cleaner(HTMLParser):
         if not self.skip:self.out.append(esc(data))
     def result(self):
         return "".join(self.out+["</"+t+">" for t in reversed(self.open)])
-def clean(s,images=None):
-    p=Cleaner(images);p.feed(s);p.close();return p.result()
+def clean(s,images=None,placeholder_keys=()):
+    p=Cleaner(images,placeholder_keys);p.feed(s);p.close();return p.result()
 CSS="""
 :root{color-scheme:light;--lines:#d6dfe7;--ink:#172e3b;--muted:#526c7c}
 *{box-sizing:border-box}body{margin:0;background:#edf2f5;color:var(--ink);font:16px/1.8 Tahoma,Arial,sans-serif}

@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from core import Archive, VERSION, import_export, render, export_zip, encode, write_atomic, safe_name
 from browser import capture, export_pdf, start_context, is_chat
+from manual import write_bookmark_guide, bookmarklet
 
 BASE=Path(sys.executable if getattr(sys,"frozen",False) else __file__).resolve().parent
 class App(tk.Tk):
@@ -28,7 +29,11 @@ class App(tk.Tk):
         self.browser_choice=tk.StringVar(value="Google Chrome")
         self.browser_select=ttk.Combobox(browserbar,textvariable=self.browser_choice,values=("Google Chrome","Microsoft Edge"),state="readonly",width=20)
         self.browser_select.pack(side="left")
-        ttk.Label(browserbar,text="پروفایل جداگانه • بدون تغییر مرورگر پیش‌فرض ویندوز").pack(side="left",padx=12)
+        ttk.Label(browserbar,text="حالت خودکار: پروفایل اختصاصی").pack(side="left",padx=12)
+        manualbar=ttk.Frame(self,padding=(15,0,15,7));manualbar.pack(fill="x")
+        ttk.Label(manualbar,text="حالت پروفایل اصلی:").pack(side="left",padx=(0,8))
+        for txt,fn in [("راهنما و نصب نشانک",self.install_bookmark),("کپی نشانک",self.copy_bookmark),("باز کردن مرورگر پیش‌فرض",self.open_default),("وارد کردن فایل ذخیره‌شده",self.import_file)]:
+            b=ttk.Button(manualbar,text=txt,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
         self.folder=tk.StringVar(value=str(self.archive.root));ttk.Label(self,textvariable=self.folder,padding=(18,1)).pack(fill="x")
         searchbar=ttk.Frame(self,padding=(15,5));searchbar.pack(fill="x");ttk.Label(searchbar,text="جستجو در عنوان و متن:").pack(side="left")
         self.query=tk.StringVar();entry=ttk.Entry(searchbar,textvariable=self.query,font=("Tahoma",11));entry.pack(side="left",fill="x",expand=True,padx=10);self.query.trace_add("write",lambda *a:self.filter())
@@ -100,6 +105,18 @@ class App(tk.Tk):
             c,e=import_export(p,self.archive,self.log)
             return "Import: "+str(c)+(" | "+ "; ".join(e[:5]) if e else "")
         self.job(run)
+    def install_bookmark(self):
+        try:
+            path=write_bookmark_guide(BASE/"Install-Backup-Bookmark.html")
+            webbrowser.open(path.as_uri())
+            self.status.set("نشانک را یک بار به Bookmarks مرورگر اصلی اضافه کنید.")
+        except Exception as e:messagebox.showerror("خطا",str(e))
+    def copy_bookmark(self):
+        self.clipboard_clear();self.clipboard_append(bookmarklet())
+        self.status.set("آدرس نشانک کپی شد. در Chrome یک Bookmark ایجاد و URL آن را جایگزین کنید.")
+    def open_default(self):
+        webbrowser.open("https://chatgpt.com/")
+        self.status.set("در مرورگر اصلی گفتگو را باز و نشانک ذخیره را اجرا کنید؛ سپس فایل JSON را Import کنید.")
     def open_chat(self):
         self.event.clear();self.cancel.clear()
         choice=self.browser_choice.get()
@@ -180,6 +197,9 @@ def smoke_test(report):
             pdf=export_pdf(r,a,root/"smoke.pdf")
             assert pdf.read_bytes().startswith(b"%PDF")
             result["pdf"]="PASS"
+            guide=write_bookmark_guide(root/"bookmark.html")
+            assert "javascript:" in guide.read_text(encoding="utf-8")
+            result["bookmark_guide"]="PASS"
             if os.name=="nt":
                 from playwright.sync_api import sync_playwright
                 with sync_playwright() as p:
