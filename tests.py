@@ -34,7 +34,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(list((self.a.root/"assets").glob("*"))),2)
         r["title"]="changed";self.a.save(r);self.assertEqual(len(list((self.a.root/"versions").rglob("*.json"))),1)
     def test_html_zip_and_integrity(self):
-        r,_=self.load();p=render(r,self.a,self.root/"view.html");s=p.read_text()
+        r,_=self.load();p=render(r,self.a,self.root/"view.html");s=p.read_text(encoding="utf-8")
         self.assertEqual(s.count('<section class="message '),350)
         self.assertIn("Marker0349",s);self.assertIn("سلام متن فارسی",s);self.assertIn("<pre><code",s);self.assertIn("<table>",s);self.assertIn("data:image/png;base64,",s)
         z=export_zip(r,self.a,self.root/"backup.zip")
@@ -58,7 +58,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(p.read_bytes().startswith(b"%PDF"))
         if shutil.which("pdftotext"):
             import subprocess
-            txt=subprocess.check_output(["pdftotext",str(p),"-"]).decode()
+            txt=subprocess.check_output(["pdftotext","-enc","UTF-8",str(p),"-"]).decode()
             self.assertIn("Marker0000",txt);self.assertIn("Marker0349",txt)
             # All the distinct text markers must survive pagination.
             self.assertTrue(all(f"Marker{i:04d}" in txt for i in range(350)))
