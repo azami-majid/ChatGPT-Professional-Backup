@@ -143,20 +143,20 @@ def browser_options(choice="Auto"):
     names={"Auto":("chromium","google-chrome","microsoft-edge"),"Google Chrome":("google-chrome","google-chrome-stable"),"Microsoft Edge":("microsoft-edge","microsoft-edge-stable")}[choice]
     for name in names:
         path=shutil.which(name)
-        if path:return [{"executable_path":path,"args":["--no-sandbox"]}]
+        if path:return [{"executable_path":path}]
     return [{}] if choice=="Auto" else []
 
 def start_context(p, profile, choice="Auto", headless=False):
     errors=[]
     for opts in browser_options(choice):
-        try:return p.chromium.launch_persistent_context(str(profile),headless=headless,**opts)
+        try:return p.chromium.launch_persistent_context(str(profile),headless=headless,chromium_sandbox=True,**opts)
         except Exception as e:errors.append(str(e))
     detail=errors[-1][:400] if errors else "Executable not found"
     raise RuntimeError(f"مرورگر {choice} اجرا نشد. نصب بودن آن را بررسی کنید. مرورگر دیگری بدون اجازه باز نمی‌شود.\n{detail}")
 def start_headless(p,choice="Auto"):
     errors=[]
     for opts in browser_options(choice):
-        try:return p.chromium.launch(headless=True,**opts)
+        try:return p.chromium.launch(headless=True,chromium_sandbox=True,**opts)
         except Exception as e:errors.append(str(e))
     raise RuntimeError("No compatible browser for PDF. "+str(errors[-1])[:500])
 def is_chat(url):

@@ -36,11 +36,21 @@ class Tests(unittest.TestCase):
             self.assertEqual([x["channel"] for x in browser_options()],["msedge","chrome"])
             class Broken:
                 def launch_persistent_context(self,*a,**kw):
-                    self.called=kw["channel"];raise RuntimeError("not installed")
+                    self.called=kw["channel"];self.kw=kw;raise RuntimeError("not installed")
             class Mock:chromium=Broken()
             m=Mock()
             with self.assertRaises(RuntimeError):start_context(m,self.root/"profile","Google Chrome")
             self.assertEqual(m.chromium.called,"chrome")
+            self.assertTrue(m.chromium.kw["chromium_sandbox"])
+            self.assertNotIn("--no-sandbox",m.chromium.kw.get("args",[]))
+    def test_primary_browser_uses_windows_shell(self):
+        from unittest.mock import patch
+        from app import open_system_browser
+        with patch("app.os.name","nt"),patch("app.os.startfile",create=True) as shell,patch("app.webbrowser.open") as browser:
+            open_system_browser("https://chatgpt.com/")
+            shell.assert_called_once_with("https://chatgpt.com/")
+            browser.assert_not_called()
+        print("Primary browser: Windows shell only, no profile or automation flags.")
     def test_manual_import_integrity(self):
         from core import digest
         hash_value=digest(PNG)
@@ -95,6 +105,35 @@ class Tests(unittest.TestCase):
                 self.assertEqual(self.a.validate(record),[])
                 self.assertIn("data:image/png;base64,",render(record,self.a,self.root/"manual.html").read_text(encoding="utf-8"))
                 print("Bookmark download and import: 200/200 messages, two verified assets, both passes agree.")
+            finally:b.close()
+    def test_point_diagnostic_no_content(self):
+        from playwright.sync_api import sync_playwright
+        from manual import point_bookmarklet
+        from browser import start_headless
+        with sync_playwright() as p:
+            try:b=start_headless(p,"Google Chrome" if os.name=="nt" else "Auto")
+            except RuntimeError:
+                if os.getenv("REQUIRE_BROWSER_TESTS")!="1":self.skipTest("Browser executable unavailable in test host")
+                raise
+            try:
+                session=b.new_browser_cdp_session()
+                args=session.send("Browser.getBrowserCommandLine")["arguments"]
+                self.assertNotIn("--no-sandbox",args)
+                page=b.new_page(accept_downloads=True)
+                page.set_content('<main><div data-private="PRIVATE-VALUE"><p id="question">Private question text</p></div><div><p id="answer">Private answer text</p></div></main>')
+                page.evaluate("(u)=>{const a=document.createElement('a');a.id='run';a.textContent='RUN';a.href=u;document.body.append(a)}",point_bookmarklet())
+                page.locator("#run").click()
+                page.locator("#question").click()
+                page.locator("#answer").click()
+                with page.expect_download() as dl:page.get_by_text("دانلود گزارش ساختار").click()
+                f=self.root/"point.json";dl.value.save_as(str(f))
+                text=f.read_text(encoding="utf-8");report=json.loads(text)
+                self.assertEqual(len(report["samples"]),2)
+                self.assertIn("data-private",text)
+                self.assertNotIn("PRIVATE-VALUE",text)
+                self.assertNotIn("Private question text",text)
+                self.assertNotIn("Private answer text",text)
+                print("Point diagnostic: two structural samples, no text or attribute values; no --no-sandbox.")
             finally:b.close()
     def test_layout_fallback_and_private_diagnostic(self):
         from browser import SNAP,DIAGNOSTIC,start_headless

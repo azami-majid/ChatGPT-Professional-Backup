@@ -8,6 +8,14 @@ from core import Archive, VERSION, import_export, render, export_zip, encode, wr
 from browser import capture, export_pdf, start_context, is_chat
 from manual import write_bookmark_guide, bookmarklet
 
+def open_system_browser(url):
+    # Windows ShellExecute uses the user's normal browser association; no
+    # automation arguments, alternate profile, or default-browser override.
+    if os.name=="nt":
+        os.startfile(url)
+    elif not webbrowser.open(url):
+        raise RuntimeError("Could not open the default browser")
+    
 BASE=Path(sys.executable if getattr(sys,"frozen",False) else __file__).resolve().parent
 class App(tk.Tk):
     def __init__(self):
@@ -20,19 +28,21 @@ class App(tk.Tk):
         tk.Label(header,text="آرشیو محلی مکالمات  |  Portable • Local • Offline",font=("Tahoma",11),bg="#163e4d",fg="#c7e5e3").pack(anchor="w")
         bar=ttk.Frame(self,padding=(14,10));bar.pack(fill="x")
         self.buttons=[]
-        for txt,fn in [("Import ZIP / JSON",self.import_file),("باز کردن ChatGPT",self.open_chat),("انتخاب پوشه آرشیو",self.change_folder),("باز کردن پوشه",self.open_folder)]:
+        for txt,fn in [("باز کردن ChatGPT (مرورگر اصلی)",self.open_default),("Import ZIP / JSON",self.import_file),("انتخاب پوشه آرشیو",self.change_folder),("باز کردن پوشه",self.open_folder)]:
             b=ttk.Button(bar,text=txt,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
         self.capture_btn=ttk.Button(bar,text="ذخیره گفتگوی باز",command=self.request_capture,state="disabled");self.capture_btn.pack(side="left",padx=3)
         self.stop_btn=ttk.Button(bar,text="لغو انتظار",command=self.cancel_capture,state="disabled");self.stop_btn.pack(side="left",padx=3)
         browserbar=ttk.Frame(self,padding=(15,0,15,7));browserbar.pack(fill="x")
-        ttk.Label(browserbar,text="مرورگر ذخیره گفتگو:").pack(side="left",padx=(0,8))
+        ttk.Label(browserbar,text="حالت خودکار اختیاری:").pack(side="left",padx=(0,8))
         self.browser_choice=tk.StringVar(value="Google Chrome")
         self.browser_select=ttk.Combobox(browserbar,textvariable=self.browser_choice,values=("Google Chrome","Microsoft Edge"),state="readonly",width=20)
         self.browser_select.pack(side="left")
-        ttk.Label(browserbar,text="حالت خودکار: پروفایل اختصاصی").pack(side="left",padx=12)
+        b=ttk.Button(browserbar,text="باز کردن پروفایل اختصاصی (خودکار)",command=self.open_chat)
+        b.pack(side="left",padx=8);self.buttons.append(b)
+        ttk.Label(browserbar,text="نشست جداگانه").pack(side="left",padx=4)
         manualbar=ttk.Frame(self,padding=(15,0,15,7));manualbar.pack(fill="x")
         ttk.Label(manualbar,text="حالت پروفایل اصلی:").pack(side="left",padx=(0,8))
-        for txt,fn in [("راهنما و نصب نشانک",self.install_bookmark),("کپی نشانک",self.copy_bookmark),("باز کردن مرورگر پیش‌فرض",self.open_default),("وارد کردن فایل ذخیره‌شده",self.import_file)]:
+        for txt,fn in [("راهنما و نصب نشانک",self.install_bookmark),("کپی نشانک",self.copy_bookmark),("وارد کردن فایل ذخیره‌شده",self.import_file)]:
             b=ttk.Button(manualbar,text=txt,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
         self.folder=tk.StringVar(value=str(self.archive.root));ttk.Label(self,textvariable=self.folder,padding=(18,1)).pack(fill="x")
         searchbar=ttk.Frame(self,padding=(15,5));searchbar.pack(fill="x");ttk.Label(searchbar,text="جستجو در عنوان و متن:").pack(side="left")
@@ -108,18 +118,22 @@ class App(tk.Tk):
     def install_bookmark(self):
         try:
             path=write_bookmark_guide(BASE/"Install-Backup-Bookmark.html")
-            webbrowser.open(path.as_uri())
+            open_system_browser(path.as_uri())
             self.status.set("نشانک را یک بار به Bookmarks مرورگر اصلی اضافه کنید.")
         except Exception as e:messagebox.showerror("خطا",str(e))
     def copy_bookmark(self):
         self.clipboard_clear();self.clipboard_append(bookmarklet())
         self.status.set("آدرس نشانک کپی شد. در Chrome یک Bookmark ایجاد و URL آن را جایگزین کنید.")
     def open_default(self):
-        webbrowser.open("https://chatgpt.com/")
-        self.status.set("در مرورگر اصلی گفتگو را باز و نشانک ذخیره را اجرا کنید؛ سپس فایل JSON را Import کنید.")
+        try:
+            open_system_browser("https://chatgpt.com/")
+            self.status.set("در مرورگر اصلی گفتگو را باز و نشانک ذخیره را اجرا کنید؛ سپس فایل JSON را Import کنید.")
+        except Exception as e:messagebox.showerror("خطا",str(e))
     def open_chat(self):
-        self.event.clear();self.cancel.clear()
+        if self.busy:return
         choice=self.browser_choice.get()
+        if not messagebox.askyesno("پروفایل اختصاصی", "این حالت "+choice+" را با نشست جداگانه باز می‌کند. برای استفاده از حساب فعلی، دکمه مرورگر اصلی را بزنید. ادامه می‌دهید؟"):return
+        self.event.clear();self.cancel.clear()
         # Preserve the previous Edge login/profile; Chrome gets a separate profile.
         profile=BASE/("BrowserProfile-Chrome" if choice=="Google Chrome" else "BrowserProfile")
         self.status.set("در حال باز کردن "+choice+" ...")

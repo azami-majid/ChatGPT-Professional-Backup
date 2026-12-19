@@ -15,7 +15,7 @@ if(document.getElementById(panelId)){alert('عملیات ذخیره قبلی ب�
 let stopped=false;
 const panel=document.createElement('div');panel.id=panelId;
 panel.style.cssText='position:fixed;bottom:18px;right:18px;z-index:2147483647;width:315px;max-width:90vw;background:#163e4d;color:white;padding:16px;border:1px solid #65aaa5;border-radius:12px;box-shadow:0 6px 25px #0005;font:14px/1.6 Tahoma,Arial,sans-serif;direction:rtl';
-const status=document.createElement('div');status.id='cgpb-status';status.textContent='آماده‌سازی آرشیو محلی (1.1.1)...';
+const status=document.createElement('div');status.id='cgpb-status';status.textContent='آماده‌سازی آرشیو محلی (1.1.2)...';
 const cancel=document.createElement('button');cancel.type='button';cancel.textContent='لغو';cancel.style.cssText='padding:7px 14px;margin:9px 0 0 8px;background:#fff;color:#163e4d;border:0;border-radius:5px;cursor:pointer';cancel.onclick=()=>{stopped=true;panel.remove()};
 panel.append(status,cancel);document.body.append(panel);
 const pause=ms=>new Promise(r=>setTimeout(r,ms)), messages=new Map(), assets=new Map(), warnings=new Set();
@@ -95,18 +95,63 @@ try{
 }catch(e){
  status.textContent='خطا: '+String(e.message||e);cancel.textContent='بستن';
  const diagnostic=document.createElement('button');diagnostic.id='cgpb-diagnostic';diagnostic.type='button';diagnostic.textContent='دانلود گزارش تشخیصی';diagnostic.style.cssText=cancel.style.cssText+';background:#c7e5e3';
- diagnostic.onclick=()=>{const info={...diag(),version:'1.1.1',observedMessages:messages.size};const blob=new Blob([JSON.stringify(info,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ChatGPT-Layout-Diagnostic.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);status.textContent='گزارش تشخیصی بدون متن گفتگو دانلود شد.'};
- panel.append(diagnostic)
+ diagnostic.onclick=()=>{const info={...diag(),version:'1.1.2',observedMessages:messages.size};const blob=new Blob([JSON.stringify(info,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ChatGPT-Layout-Diagnostic.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);status.textContent='گزارش تشخیصی بدون متن گفتگو دانلود شد.'};
+ panel.append(diagnostic);
+ const point=document.createElement('button');point.type='button';point.textContent='تشخیص با کلیک روی متن پیام';point.style.cssText=cancel.style.cssText;
+ point.onclick=()=>{panel.remove();pointDiag()};panel.append(point)
 }
 """
 
+
+# Diagnostic is separate from capture: the user points to the actual question
+# and answer, not the sidebar. Never copy text, attribute values, IDs or URLs.
+POINT_DIAG=r"""() => {
+ if(document.getElementById('cgpb-point-diagnostic'))return;
+ const panel=document.createElement('div');panel.id='cgpb-point-diagnostic';
+ panel.style.cssText='position:fixed;bottom:15px;right:15px;z-index:2147483647;width:310px;max-width:90vw;background:#163e4d;color:white;padding:16px;border-radius:12px;font:14px/1.7 Tahoma,Arial;direction:rtl';
+ const info=document.createElement('div'),cancel=document.createElement('button');
+ info.textContent='روی متن یکی از سوال‌های خودتان در صفحه کلیک کنید (نه لینک یا دکمه).';
+ cancel.textContent='لغو';panel.append(info,cancel);document.body.append(panel);
+ const samples=[];
+ function shape(e) {
+   return {tag:e.localName,attrs:e.getAttributeNames().sort(),children:e.children.length,
+     directTags:[...new Set([...e.children].map(c=>c.localName))].slice(0,30),
+     siblings:e.parentElement?.children.length||0,
+     scrollable:e.scrollHeight>e.clientHeight+30&&['auto','scroll','overlay'].includes(getComputedStyle(e).overflowY)};
+ }
+ function close(){document.removeEventListener('click',pick,true);panel.remove()}
+ cancel.onclick=close;
+ function pick(ev) {
+   if(ev.composedPath().includes(panel))return;
+   const node=ev.composedPath().find(e=>e instanceof Element);
+   if(!node||node.closest('button,input,textarea,nav,aside,[contenteditable="true"]'))return;
+   ev.preventDefault();ev.stopImmediatePropagation();
+   const trail=[];let e=node;
+   while(e&&trail.length<25){trail.push(shape(e));e=e.parentElement||e.getRootNode()?.host||null}
+   samples.push({kind:samples.length?'answer':'question',trail});
+   if(samples.length===1){info.textContent='حالا روی متن یکی از پاسخ‌های ChatGPT کلیک کنید.';return}
+   document.removeEventListener('click',pick,true);
+   const report={format:'cgpb-point-diagnostic-v1',version:'1.1.2',samples,
+       frames:document.querySelectorAll('iframe').length,
+       openShadowHosts:[...document.querySelectorAll('*')].filter(e=>e.shadowRoot).length};
+   info.textContent='آماده دانلود گزارش ساختاری بدون متن مکالمه.';
+   cancel.textContent='بستن';
+   const b=document.createElement('button');b.textContent='دانلود گزارش ساختار';
+   b.onclick=()=>{const u=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='ChatGPT-Point-Diagnostic.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),60000)};
+   panel.append(b);
+ }
+ document.addEventListener('click',pick,true);
+}"""
+def point_bookmarklet():
+    return "javascript:"+quote("void ("+POINT_DIAG+")()",safe="")
+
 def bookmarklet():
-    source="void (async()=>{const snap="+SNAP+";const scroll="+SCROLL+";const fetchAsset="+FETCH+";const diag="+DIAGNOSTIC+";"+BODY+"})()"
+    source="void (async()=>{const snap="+SNAP+";const scroll="+SCROLL+";const fetchAsset="+FETCH+";const diag="+DIAGNOSTIC+";const pointDiag="+POINT_DIAG+";"+BODY+"})()"
     return "javascript:"+quote(source,safe="")
 
 def write_bookmark_guide(path):
     path=Path(path)
-    url=bookmarklet()
+    url=bookmarklet();diagnostic_url=point_bookmarklet()
     document=f"""<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8"><title>ChatGPT Professional Backup — Default Browser</title>
 <style>body{{font:16px/1.9 Tahoma,Arial;background:#edf3f5;color:#163e4d;margin:0}}main{{max-width:780px;margin:50px auto;background:white;padding:35px;border-radius:15px;box-shadow:0 8px 40px #17354314}}a.bookmark{{display:inline-block;background:#163e4d;color:white;padding:13px 22px;text-decoration:none;border-radius:8px;font-weight:bold;cursor:grab}}textarea{{width:100%;height:90px;direction:ltr;box-sizing:border-box}}button{{padding:8px 16px}}.note{{background:#fff4db;padding:12px;border-radius:8px}}</style>
 <main><h1>آرشیو از پروفایل اصلی مرورگر</h1><p>بدون نصب اکستنشن. فقط یک بار نشانک را اضافه کنید.</p>
@@ -114,6 +159,6 @@ def write_bookmark_guide(path):
 <p><a class="bookmark" id="bookmark" draggable="true" href="{esc(url)}">ذخیره گفتگوی ChatGPT</a></p>
 <p>اگر کشیدن دکمه کار نکرد: نشانک جدید بسازید، URL زیر را کامل کپی و در قسمت URL نشانک وارد کنید.</p><textarea id="code" readonly>{esc(url)}</textarea><button onclick="let t=document.getElementById('code');t.focus();t.select();document.execCommand('copy')">کپی آدرس نشانک</button>
 <ol start="3"><li>در همان پروفایل اصلی خود، ChatGPT و گفتگوی موردنظر را باز کنید.</li><li>پس از پایان پاسخ، نشانک ذخیره گفتگو را بزنید و به مرورگر دست نزنید تا هر دو پیمایش تمام شوند.</li><li>در صفحه روی «دانلود فایل آرشیو» بزنید. فایل ChatGPT-Capture-....json را از طریق Import در برنامه باز کنید.</li></ol>
-<p class="note">نسخه 1.1.1: اگر نشانک قبلی را دارید ابتدا آن را حذف کرده و همین نشانک جدید را جایگزین کنید. در صورت خطای عدم شناسایی پیام، «دانلود گزارش تشخیصی» را بزنید؛ گزارش فقط شمارش ساختار عناصر را دارد و هیچ متن گفتگو یا شناسه حسابی ندارد.</p><p class="note">نشانک تنها محتوای قابل مشاهده گفتگو را می‌خواند، فایل را محلی دانلود می‌کند و اطلاعاتی را به سرور آرشیو ارسال نمی‌کند. تعداد کل پیام‌های سمت سرور و شاخه‌های مخفی قابل تأیید نیستند.</p></main></html>"""
+<h2>اگر پیام‌ها شناخته نمی‌شوند</h2><p>این نشانک تشخیصی جداگانه را به نوار نشانک‌ها بکشید. در صفحه گفتگو اجرا کنید، روی متن یک سؤال و سپس روی متن یک پاسخ کلیک کنید و گزارش ساختاری را دانلود کنید. گزارش هیچ‌یک از متن‌ها یا مقادیر صفات را ذخیره نمی‌کند.</p><p><a class="bookmark" draggable="true" href="{esc(diagnostic_url)}">تشخیص ساختار پیام‌ها</a></p><p class="note">نسخه 1.1.2: اگر نشانک قبلی را دارید ابتدا آن را حذف کرده و همین نشانک جدید را جایگزین کنید. در صورت خطای عدم شناسایی پیام، «دانلود گزارش تشخیصی» را بزنید؛ گزارش فقط شمارش ساختار عناصر را دارد و هیچ متن گفتگو یا شناسه حسابی ندارد.</p><p class="note">نشانک تنها محتوای قابل مشاهده گفتگو را می‌خواند، فایل را محلی دانلود می‌کند و اطلاعاتی را به سرور آرشیو ارسال نمی‌کند. تعداد کل پیام‌های سمت سرور و شاخه‌های مخفی قابل تأیید نیستند.</p></main></html>"""
     write_atomic(path,document.encode("utf-8"))
     return path
