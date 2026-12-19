@@ -271,17 +271,25 @@ def capture(page,archive,progress=lambda s:None,max_steps=1800,delay=180):
     record["warnings"]+=archive.validate(record)
     return record
 
-def export_pdf(record,archive,dest):
+def print_html_to_pdf(path,dest):
+    """Both the saved HTML and direct PDF use the same print stylesheet."""
     from playwright.sync_api import sync_playwright
-    with tempfile.TemporaryDirectory() as d:
-        path=render(record,archive,Path(d)/"conversation.html")
-        with sync_playwright() as p:
-            b=start_headless(p)
-            try:
-                page=b.new_page()
-                page.route("**/*",lambda route:route.continue_() if route.request.url.startswith(("file:","data:")) else route.abort())
-                page.goto(path.as_uri(),wait_until="load")
-                page.evaluate("document.fonts.ready")
-                page.pdf(path=str(dest),print_background=True,prefer_css_page_size=True)
-            finally:b.close()
+    with sync_playwright() as p:
+        if os.name=="nt":
+            try:b=start_headless(p,"Google Chrome")
+            except RuntimeError:b=start_headless(p,"Microsoft Edge")
+        else:b=start_headless(p)
+        try:
+            page=b.new_page()
+            page.route("**/*",lambda route:route.continue_() if route.request.url.startswith(("file:","data:")) else route.abort())
+            page.goto(Path(path).resolve().as_uri(),wait_until="load")
+            page.emulate_media(media="print")
+            page.evaluate("document.fonts.ready")
+            page.pdf(path=str(dest),print_background=True,prefer_css_page_size=True,format="A4")
+        finally:b.close()
     return Path(dest)
+
+def export_pdf(record,archive,dest,font_family="Tahoma",font_size=12):
+    with tempfile.TemporaryDirectory() as d:
+        path=render(record,archive,Path(d)/"conversation.html",font_family,font_size)
+        return print_html_to_pdf(path,dest)

@@ -3,8 +3,8 @@ from __future__ import annotations
 import json, os, queue, shutil, sys, threading, time, webbrowser
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
-from core import Archive, VERSION, import_export, render, export_zip, encode, write_atomic, safe_name
+from tkinter import ttk, filedialog, messagebox, font as tkfont
+from core import Archive, VERSION, import_export, render, export_zip, encode, write_atomic, safe_name, normalize_font
 from browser import capture, export_pdf, start_context, is_chat
 from manual import write_bookmark_guide, bookmarklet
 
@@ -17,49 +17,81 @@ def open_system_browser(url):
         raise RuntimeError("Could not open the default browser")
     
 BASE=Path(sys.executable if getattr(sys,"frozen",False) else __file__).resolve().parent
+def details_text(record):
+    """Complete readable preview, no limits on the number or length of messages."""
+    rows=[record["title"],f"تعداد پیام: {len(record['messages'])}   |   منبع: {record['source']}   |   وضعیت: {record['status']}"]
+    if record.get("warnings"):rows.append("\n".join(record["warnings"]))
+    for i,m in enumerate(record["messages"],1):
+        role="شما" if m["role"]=="user" else "دستیار"
+        rows.append(f"{role}  |  {i}\n{m.get('text','')}")
+        if m.get("assets"):rows.append("پیوست‌ها: "+", ".join(a.get("name","file") for a in m["assets"]))
+    return "\n\n".join(rows)
+
+def load_font_settings(path):
+    try:
+        data=json.loads(Path(path).read_text(encoding="utf-8"))
+        return normalize_font(data.get("font_family"),data.get("font_size"))
+    except (OSError,ValueError,TypeError,AttributeError):return normalize_font()
+
 class App(tk.Tk):
-    def __init__(self):
-        super().__init__();self.title("ChatGPT Professional Backup | "+VERSION);self.geometry("1130x730");self.minsize(890,575)
+    def __init__(self, base=BASE):
+        super().__init__();self.title("ChatGPT Professional Backup | "+VERSION);self.geometry("1190x780");self.minsize(1000,620)
         self.configure(bg="#edf3f5");self.q=queue.Queue();self.busy=False;self.event=threading.Event();self.cancel=threading.Event();self.records=[];self.visible=[];self.capture_ready=False
-        self.archive=Archive(BASE/"Archive")
+        self.base=Path(base)
+        self.archive=Archive(self.base/"Archive")
+        self.settings_path=self.base/"Backup-Settings.json"
+        family,size=load_font_settings(self.settings_path)
+        self.font_family=tk.StringVar(value=family);self.font_size=tk.StringVar(value=str(size))
         style=ttk.Style(self);style.theme_use("clam");style.configure("TButton",padding=8,font=("Tahoma",10));style.configure("Treeview",rowheight=31,font=("Tahoma",10));style.configure("Treeview.Heading",font=("Tahoma",10,"bold"));style.configure("TFrame",background="#edf3f5");style.configure("TLabel",background="#edf3f5",foreground="#173543")
         header=tk.Frame(self,bg="#163e4d",padx=20,pady=14);header.pack(fill="x")
-        tk.Label(header,text="ChatGPT Professional Backup",font=("Segoe UI",22,"bold"),bg="#163e4d",fg="white").pack(anchor="w")
-        tk.Label(header,text="آرشیو محلی مکالمات  |  Portable • Local • Offline",font=("Tahoma",11),bg="#163e4d",fg="#c7e5e3").pack(anchor="w")
+        tk.Label(header,text="ChatGPT Professional Backup",font=("Segoe UI",22,"bold"),bg="#163e4d",fg="white").pack(anchor="e")
+        tk.Label(header,text="آرشیو محلی مکالمات  |  Portable • Local • Offline",font=("Tahoma",11),bg="#163e4d",fg="#c7e5e3").pack(anchor="e")
         bar=ttk.Frame(self,padding=(14,10));bar.pack(fill="x")
         self.buttons=[]
         for txt,fn in [("باز کردن ChatGPT (مرورگر اصلی)",self.open_default),("Import ZIP / JSON",self.import_file),("انتخاب پوشه آرشیو",self.change_folder),("باز کردن پوشه",self.open_folder)]:
-            b=ttk.Button(bar,text=txt,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
-        self.capture_btn=ttk.Button(bar,text="ذخیره گفتگوی باز",command=self.request_capture,state="disabled");self.capture_btn.pack(side="left",padx=3)
-        self.stop_btn=ttk.Button(bar,text="لغو انتظار",command=self.cancel_capture,state="disabled");self.stop_btn.pack(side="left",padx=3)
+            b=ttk.Button(bar,text=txt,command=fn);b.pack(side="right",padx=3);self.buttons.append(b)
+        self.capture_btn=ttk.Button(bar,text="ذخیره گفتگوی باز",command=self.request_capture,state="disabled");self.capture_btn.pack(side="right",padx=3)
+        self.stop_btn=ttk.Button(bar,text="لغو انتظار",command=self.cancel_capture,state="disabled");self.stop_btn.pack(side="right",padx=3)
         browserbar=ttk.Frame(self,padding=(15,0,15,7));browserbar.pack(fill="x")
-        ttk.Label(browserbar,text="حالت خودکار اختیاری:").pack(side="left",padx=(0,8))
+        ttk.Label(browserbar,text="حالت خودکار اختیاری:").pack(side="right",padx=(8,0))
         self.browser_choice=tk.StringVar(value="Google Chrome")
         self.browser_select=ttk.Combobox(browserbar,textvariable=self.browser_choice,values=("Google Chrome","Microsoft Edge"),state="readonly",width=20)
-        self.browser_select.pack(side="left")
+        self.browser_select.pack(side="right")
         b=ttk.Button(browserbar,text="باز کردن پروفایل اختصاصی (خودکار)",command=self.open_chat)
-        b.pack(side="left",padx=8);self.buttons.append(b)
-        ttk.Label(browserbar,text="نشست جداگانه").pack(side="left",padx=4)
+        b.pack(side="right",padx=8);self.buttons.append(b)
+        ttk.Label(browserbar,text="نشست جداگانه").pack(side="right",padx=4)
         manualbar=ttk.Frame(self,padding=(15,0,15,7));manualbar.pack(fill="x")
-        ttk.Label(manualbar,text="حالت پروفایل اصلی:").pack(side="left",padx=(0,8))
+        ttk.Label(manualbar,text="حالت پروفایل اصلی:").pack(side="right",padx=(8,0))
         for txt,fn in [("راهنما و نصب نشانک",self.install_bookmark),("کپی نشانک",self.copy_bookmark),("وارد کردن فایل ذخیره‌شده",self.import_file)]:
-            b=ttk.Button(manualbar,text=txt,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
-        self.folder=tk.StringVar(value=str(self.archive.root));ttk.Label(self,textvariable=self.folder,padding=(18,1)).pack(fill="x")
-        searchbar=ttk.Frame(self,padding=(15,5));searchbar.pack(fill="x");ttk.Label(searchbar,text="جستجو در عنوان و متن:").pack(side="left")
-        self.query=tk.StringVar();entry=ttk.Entry(searchbar,textvariable=self.query,font=("Tahoma",11));entry.pack(side="left",fill="x",expand=True,padx=10);self.query.trace_add("write",lambda *a:self.filter())
-        self.count=tk.StringVar();ttk.Label(searchbar,textvariable=self.count).pack(side="right")
+            b=ttk.Button(manualbar,text=txt,command=fn);b.pack(side="right",padx=3);self.buttons.append(b)
+        self.folder=tk.StringVar(value=str(self.archive.root));ttk.Label(self,textvariable=self.folder,padding=(18,1),anchor="e").pack(fill="x")
+        searchbar=ttk.Frame(self,padding=(15,5));searchbar.pack(fill="x");ttk.Label(searchbar,text="جستجو در عنوان و متن:").pack(side="right")
+        self.query=tk.StringVar();entry=ttk.Entry(searchbar,textvariable=self.query,font=("Tahoma",11),justify="right");entry.pack(side="right",fill="x",expand=True,padx=10);self.query.trace_add("write",lambda *a:self.filter())
+        self.count=tk.StringVar();ttk.Label(searchbar,textvariable=self.count).pack(side="left")
         body=ttk.Panedwindow(self,orient="horizontal");body.pack(fill="both",expand=True,padx=15,pady=5)
         left=ttk.Frame(body);right=ttk.Frame(body);body.add(left,weight=3);body.add(right,weight=2)
         self.tree=ttk.Treeview(left,columns=("name","count","source"),show="headings",selectmode="browse")
-        for col,txt,w in [("name","Conversation / گفتگو",300),("count","پیام",65),("source","Source",125)]:self.tree.heading(col,text=txt);self.tree.column(col,width=w,anchor="w")
+        for col,txt,w in [("name","Conversation / گفتگو",300),("count","پیام",65),("source","Source",125)]:self.tree.heading(col,text=txt,anchor="e");self.tree.column(col,width=w,anchor="e")
         ys=ttk.Scrollbar(left,orient="vertical",command=self.tree.yview);self.tree.configure(yscrollcommand=ys.set);ys.pack(side="right",fill="y");self.tree.pack(fill="both",expand=True)
         self.tree.bind("<<TreeviewSelect>>",self.show_details);self.tree.bind("<Double-1>",lambda e:self.preview())
-        self.details=tk.Text(right,wrap="word",font=("Tahoma",11),padx=12,pady=10,bg="white",fg="#173543",relief="flat");self.details.pack(fill="both",expand=True)
+        self.details=tk.Text(right,wrap="word",font=(family,size),padx=16,pady=12,bg="white",fg="#173543",relief="flat")
+        self.detail_scroll=ttk.Scrollbar(right,orient="vertical",command=self.details.yview)
+        self.detail_scroll.pack(side="right",fill="y");self.details.configure(yscrollcommand=self.detail_scroll.set);self.details.pack(fill="both",expand=True)
         self.details.tag_configure("rtl",justify="right");self.details.configure(state="disabled")
+        fontbar=ttk.Frame(self,padding=(15,5));fontbar.pack(fill="x")
+        ttk.Label(fontbar,text="فونت نمایش و خروجی:").pack(side="right",padx=4)
+        families=sorted({x for x in tkfont.families(self) if not x.startswith("@")} | {family,"Tahoma"},key=str.casefold)
+        self.font_select=ttk.Combobox(fontbar,textvariable=self.font_family,values=families,state="readonly",width=27,justify="right")
+        self.font_select.pack(side="right",padx=4)
+        ttk.Label(fontbar,text="اندازه (pt):").pack(side="right",padx=4)
+        self.size_select=ttk.Combobox(fontbar,textvariable=self.font_size,values=[str(n) for n in range(8,33)],state="readonly",width=5,justify="right")
+        self.size_select.pack(side="right",padx=4)
+        self.font_select.bind("<<ComboboxSelected>>",self.change_font);self.size_select.bind("<<ComboboxSelected>>",self.change_font)
+        ttk.Label(fontbar,text="HTML / PDF / ZIP").pack(side="right",padx=8)
         actions=ttk.Frame(self,padding=(15,7));actions.pack(fill="x")
         for txt,fn in [("نمایش HTML",self.preview),("HTML",lambda:self.export("html")),("PDF",lambda:self.export("pdf")),("JSON",lambda:self.export("json")),("ZIP",lambda:self.export("zip")),("اعتبارسنجی",self.verify)]:
-            b=ttk.Button(actions,text=txt,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
-        self.status=tk.StringVar(value="آماده");ttk.Label(self,textvariable=self.status,padding=(15,8),wraplength=1050).pack(fill="x")
+            b=ttk.Button(actions,text=txt,command=fn);b.pack(side="right",padx=3);self.buttons.append(b)
+        self.status=tk.StringVar(value="آماده");ttk.Label(self,textvariable=self.status,padding=(15,8),wraplength=1050,anchor="e",justify="right").pack(fill="x")
         self.protocol("WM_DELETE_WINDOW",self.close);self.refresh();self.after(100,self.poll)
     def log(self,s):self.q.put(("status",str(s)))
     def job(self,f):
@@ -103,11 +135,20 @@ class App(tk.Tk):
         s=self.tree.selection()
         return self.visible[int(s[0])] if s else None
     def set_details(self,s):
-        self.details.config(state="normal");self.details.delete("1.0","end");self.details.insert("1.0",s,"rtl");self.details.config(state="disabled")
+        self.details.config(state="normal");self.details.delete("1.0","end");self.details.insert("1.0",s,"rtl");self.details.config(state="disabled");self.details.yview_moveto(0)
     def show_details(self,*args):
         r=self.selected()
         if not r:return
-        self.set_details(r["title"]+"\n\n"+f"تعداد پیام: {len(r['messages'])}\nمنبع: {r['source']}\nوضعیت: {r['status']}\n\n"+"\n".join(r.get("warnings",[]))+"\n\n"+"\n\n".join(m.get("text","")[:350] for m in r["messages"][:5]))
+        self.set_details(details_text(r))
+    def change_font(self,*args):
+        family,size=normalize_font(self.font_family.get(),self.font_size.get())
+        self.details.configure(font=(family,size))
+        try:
+            write_atomic(self.settings_path,encode({"font_family":family,"font_size":size}))
+            self.status.set(f"فونت خروجی: {family} | {size} pt")
+        except OSError as e:self.status.set("تنظیم فونت اعمال شد ولی ذخیره نشد: "+str(e))
+    def font_settings(self):
+        return normalize_font(self.font_family.get(),self.font_size.get())
     def import_file(self):
         p=filedialog.askopenfilename(filetypes=[("ChatGPT export","*.zip *.json"),("All files","*.*")])
         if not p:return
@@ -170,19 +211,21 @@ class App(tk.Tk):
         if self.busy:return
         r=self.selected()
         if not r:return
+        font_settings=self.font_settings()
         def run():
-            p=render(r,self.archive,self.archive.root/"view"/(self.archive.path(r["id"]).stem+".html"));webbrowser.open(p.as_uri());return "HTML آماده است"
+            p=render(r,self.archive,self.archive.root/"view"/(self.archive.path(r["id"]).stem+".html"),*font_settings);webbrowser.open(p.as_uri());return "HTML آماده است"
         self.job(run)
     def export(self,fmt):
         r=self.selected()
         if not r:return
         p=filedialog.asksaveasfilename(defaultextension="."+fmt,initialfile=safe_name(r["title"])+"."+fmt,filetypes=[(fmt.upper(),"*."+fmt)])
         if not p:return
+        font_settings=self.font_settings()
         def run():
-            if fmt=="html":render(r,self.archive,p)
+            if fmt=="html":render(r,self.archive,p,*font_settings)
             elif fmt=="json":write_atomic(Path(p),encode(r))
-            elif fmt=="zip":export_zip(r,self.archive,p)
-            elif fmt=="pdf":export_pdf(r,self.archive,p)
+            elif fmt=="zip":export_zip(r,self.archive,p,*font_settings)
+            elif fmt=="pdf":export_pdf(r,self.archive,p,*font_settings)
             return "Export saved: "+p
         self.job(run)
     def verify(self):
@@ -227,8 +270,12 @@ def smoke_test(report):
                             assert ("Edg/" in ua) == (choice=="Microsoft Edge"),ua
                             result[choice]="PASS"
                         finally:ctx.close()
-            gui=tk.Tk();gui.withdraw();gui.update_idletasks();gui.destroy()
-            result["tk"]="PASS"
+            gui=App(root/"gui");gui.withdraw();gui.archive.save(r);gui.refresh();gui.update_idletasks();gui.show_details()
+            assert "SmokeStart" in gui.details.get("1.0","end") and "SmokeEnd" in gui.details.get("1.0","end")
+            gui.font_family.set("Arial");gui.font_size.set("15");gui.change_font()
+            assert load_font_settings(gui.settings_path)==("Arial",15)
+            gui.destroy()
+            result["tk"]="PASS";result["full_preview"]="PASS";result["font_settings"]="PASS"
         result["status"]="PASS"
     except Exception:
         result["error"]=traceback.format_exc()

@@ -202,6 +202,56 @@ class Tests(unittest.TestCase):
         c=fixture(4);c["mapping"]["m0"]["parent"]="missing"
         from core import convert_export
         r=convert_export(c,self.a,[],lambda n:b"");self.assertEqual(r["status"],"unverified");self.assertTrue(r["warnings"])
+    def test_full_preview_font_and_safe_html(self):
+        from app import details_text,load_font_settings
+        from core import font_css
+        r,_=self.load()
+        r["messages"][0]["text"]+="X"*1000+" END_OF_LONG_MESSAGE"
+        full=details_text(r)
+        self.assertIn("END_OF_LONG_MESSAGE",full)
+        self.assertTrue(all(f"Marker{i:04d}" in full for i in range(350)))
+        path=self.root/"settings.json";path.write_bytes(encode({"font_family":"Arial","font_size":18}))
+        self.assertEqual(load_font_settings(path),("Arial",18))
+        self.assertNotIn("</style>",font_css("</style><script>",18))
+        out=render(r,self.a,self.root/"font.html","Arial",18)
+        self.assertIn("--archive-size:18pt",out.read_text(encoding="utf-8"))
+        self.assertIn('class="content" dir="rtl"',out.read_text(encoding="utf-8"))
+        zip_path=export_zip(r,self.a,self.root/"font.zip","Arial",18)
+        with zipfile.ZipFile(zip_path) as z:self.assertIn("--archive-size:18pt",z.read("conversation.html").decode())
+        print("Full preview: all 350 messages and >1000-character message; custom font in HTML/ZIP.")
+    def test_rtl_pdf_html_equivalence(self):
+        from playwright.sync_api import sync_playwright
+        from browser import start_headless,print_html_to_pdf
+        r,_=self.load(4)
+        r["messages"][0]["text"]="PDFMarker سلام متن فارسی با English\n\nEnglish only\n\n```bash\necho hello\n```"
+        out=render(r,self.a,self.root/"rtl.html","Arial",18)
+        with sync_playwright() as p:
+            try:b=start_headless(p,"Google Chrome" if os.name=="nt" else "Auto")
+            except RuntimeError:
+                if os.getenv("REQUIRE_BROWSER_TESTS")!="1":self.skipTest("Browser executable unavailable in test host")
+                raise
+            try:
+                page=b.new_page()
+                page.goto(out.as_uri())
+                page.emulate_media(media="print")
+                page.evaluate("document.fonts.ready")
+                appearance=page.evaluate("""()=>{let m=document.querySelector('.message.user'),p=m.querySelectorAll('.content p'),pre=m.querySelector('pre');let css=e=>getComputedStyle(e);return {rtl:css(p[0]).direction,align:css(p[0]).textAlign,ltr:css(p[1]).direction,code:css(pre).direction,padding:parseFloat(css(m).paddingRight),border:parseFloat(css(m).borderRightWidth),size:parseFloat(css(document.body).fontSize),font:css(document.body).fontFamily}}""")
+                self.assertEqual(appearance["rtl"],"rtl");self.assertIn(appearance["align"],("right","start"))
+                self.assertEqual(appearance["ltr"],"ltr");self.assertEqual(appearance["code"],"ltr")
+                self.assertGreaterEqual(appearance["padding"],14);self.assertGreaterEqual(appearance["border"],3)
+                self.assertAlmostEqual(appearance["size"],24,delta=0.1);self.assertIn("Arial",appearance["font"])
+            finally:b.close()
+        direct=export_pdf(r,self.a,self.root/"direct.pdf","Arial",18)
+        from_html=print_html_to_pdf(out,self.root/"from-html.pdf")
+        from pypdf import PdfReader
+        a,b=PdfReader(direct),PdfReader(from_html)
+        self.assertEqual(len(a.pages),len(b.pages))
+        self.assertEqual([x.extract_text() for x in a.pages],[x.extract_text() for x in b.pages])
+        self.assertIn("PDFMarker","".join(x.extract_text() or "" for x in a.pages))
+        for page in a.pages:
+            self.assertAlmostEqual(float(page.mediabox.width),595.3,delta=2)
+            self.assertAlmostEqual(float(page.mediabox.height),841.9,delta=2)
+        print("PDF/HTML print: same extracted text and page count; selected font/size, RTL/LTR, 15px padding and A4 verified.")
     def test_pdf_long(self):
         r,_=self.load()
         try:p=export_pdf(r,self.a,self.root/"long.pdf")

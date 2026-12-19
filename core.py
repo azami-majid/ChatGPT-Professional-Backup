@@ -1,12 +1,12 @@
 """Local archive, safe rendering, official export import and portable packaging."""
 from __future__ import annotations
-import base64, hashlib, html, json, mimetypes, os, re, shutil, tempfile, time, zipfile
+import base64, hashlib, html, json, mimetypes, os, re, shutil, tempfile, time, zipfile, unicodedata
 from pathlib import Path, PurePosixPath
 from html.parser import HTMLParser
 from urllib.parse import urlsplit, quote
 from datetime import datetime
 
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 MAX_ASSET = 100 * 1024 * 1024
 IMAGE_TYPES = {"image/png","image/jpeg","image/gif","image/webp","image/bmp","image/avif"}
 def digest(b): return hashlib.sha256(b).hexdigest()
@@ -292,28 +292,50 @@ class Cleaner(HTMLParser):
         return "".join(self.out+["</"+t+">" for t in reversed(self.open)])
 def clean(s,images=None,placeholder_keys=()):
     p=Cleaner(images,placeholder_keys);p.feed(s);p.close();return p.result()
+def normalize_font(family="Tahoma",size=12):
+    """Portable setting: installed font name and point size, not executable CSS."""
+    family=str(family or "Tahoma").strip()
+    if not family or len(family)>128 or any(ord(c)<32 for c in family):family="Tahoma"
+    try:size=int(size)
+    except (TypeError,ValueError,OverflowError):size=12
+    return family,max(8,min(32,size))
+def font_css(family="Tahoma",size=12):
+    family,size=normalize_font(family,size)
+    # Hex escapes keep arbitrary local font names safe even inside HTML style.
+    safe="".join("\\"+format(ord(c),"x")+" " for c in family)
+    return ':root{--archive-font:"'+safe+'",Tahoma,Arial,sans-serif;--archive-size:'+str(size)+'pt}'
+def text_direction(text):
+    return "rtl" if any(unicodedata.bidirectional(c) in ("R","AL") for c in text) else "ltr"
+
 CSS="""
 :root{color-scheme:light;--lines:#d6dfe7;--ink:#172e3b;--muted:#526c7c}
-*{box-sizing:border-box}body{margin:0;background:#edf2f5;color:var(--ink);font:16px/1.8 Tahoma,Arial,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#edf2f5;color:var(--ink);font:var(--archive-size,12pt)/1.8 var(--archive-font,Tahoma,Arial,sans-serif)}
 main{max-width:980px;margin:auto;padding:28px 20px 70px}
 header{border-bottom:2px solid #197b81;padding:0 0 16px;margin-bottom:26px}
 h1{font-size:25px;line-height:1.45;margin:5px 0;overflow-wrap:anywhere}
 .meta{color:var(--muted);font-size:13px}.message{margin:18px 0;border:1px solid var(--lines);background:#fff;border-radius:12px;padding:20px;overflow-wrap:anywhere}
-.message.user{border-right:4px solid #167d86;background:#e4f2f1}.role{font-size:12px;font-weight:bold;color:#18727b;margin-bottom:12px}
-.content{unicode-bidi:plaintext}.content p{margin:0 0 10px}.content img,.attachment img{max-width:100%;height:auto;display:block;margin:10px auto}
-pre{position:relative;background:#182e3e;color:#eff8ff;border-radius:8px;padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr;text-align:left;unicode-bidi:embed;font:14px/1.55 Consolas,monospace;tab-size:4}
+.message.user{border-right:4px solid #167d86;background:#e4f2f1}.role{font-size:0.85em;font-weight:bold;color:#18727b;margin-bottom:12px;direction:rtl;text-align:right;unicode-bidi:isolate}
+.content{unicode-bidi:isolate;text-align:start}.content [dir="rtl"]{direction:rtl;text-align:right}.content [dir="ltr"]{direction:ltr;text-align:left}.content p{margin:0 0 10px}.content img,.attachment img{max-width:100%;height:auto;display:block;margin:10px auto}
+pre{position:relative;background:#182e3e;color:#eff8ff;border-radius:8px;padding:17px;white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr;text-align:left;unicode-bidi:embed;font:0.9em/1.55 Consolas,monospace;tab-size:4}
 code{font-family:Consolas,monospace;direction:ltr;unicode-bidi:isolate} :not(pre)>code{background:#e2ebef;padding:2px 4px;border-radius:3px}
-table{width:100%;border-collapse:collapse;table-layout:auto;font-size:14px}td,th{border:1px solid #aebfc8;padding:8px;overflow-wrap:anywhere}th{background:#edf4f6}
+table{width:100%;border-collapse:collapse;table-layout:auto;font-size:0.9em}td,th{border:1px solid #aebfc8;padding:8px;overflow-wrap:anywhere}th{background:#edf4f6}
 blockquote{border-inline-start:3px solid #83a4ad;padding-inline-start:12px;margin-inline:4px}
 a{color:#076b87}.tools{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}button,input{font:inherit;border:1px solid #b2c4cd;border-radius:6px;padding:6px 12px;background:white;color:#174459}input{flex:1;min-width:120px}.copy{font:12px Arial;float:right;cursor:pointer;margin:0 0 5px 6px}
 .notice{background:#fff6dc;color:#6b4c00;padding:12px;border-radius:8px;overflow-wrap:anywhere;font-size:13px}
-@media print{body{background:white;color:black;font-size:11pt}main{max-width:none;padding:0}.tools,.copy{display:none!important}.message{border:0;border-bottom:1px solid #ddd;padding:8px 0;margin:6px 0;border-radius:0;background:white!important;break-inside:auto}.role{break-after:avoid}.content img,.attachment img{max-width:100%;max-height:210mm;object-fit:contain}pre{background:#eef1f3;color:#111;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:auto}tr{break-inside:avoid}thead{display:table-header-group}h1,h2,h3{break-after:avoid}@page{size:A4;margin:13mm}}
+@page{size:A4;margin:16mm 18mm}
+@media print{body{background:white;color:black;font-size:var(--archive-size,12pt)}main{max-width:none;padding:0}.tools,.copy{display:none!important}.message{border:1px solid #d6dfe7;border-bottom:1px solid #ddd;padding:10px 15px;margin:9px 0;border-radius:0;background:white!important;break-inside:auto;box-decoration-break:clone;-webkit-box-decoration-break:clone}.message.user{border-right:4px solid #167d86}.role{break-after:avoid}.content img,.attachment img{max-width:100%;max-height:210mm;object-fit:contain}pre{background:#eef1f3;color:#111;white-space:pre-wrap;overflow-wrap:anywhere;break-inside:auto}tr{break-inside:avoid}thead{display:table-header-group}h1,h2,h3{break-after:avoid}}
 """
-SCRIPT="""document.querySelectorAll('pre').forEach(p=>{let b=document.createElement('button');b.className='copy';b.textContent='Copy';b.onclick=async()=>{let t=p.querySelector('code')?.textContent||p.innerText.replace(/^Copy/,'');try{await navigator.clipboard.writeText(t)}catch(e){let a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();document.execCommand('copy');a.remove()}b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1200)};p.prepend(b)});let q=document.getElementById('search');q.oninput=()=>{let s=q.value.toLowerCase();document.querySelectorAll('.message').forEach(m=>m.hidden=!m.textContent.toLowerCase().includes(s))};"""
+SCRIPT="""const rtlLetter=/[\\u0590-\\u08ff\\ufb1d-\\ufdff\\ufe70-\\ufefc]/u;
+document.querySelectorAll('.content p,.content div,.content li,.content h1,.content h2,.content h3,.content h4,.content h5,.content h6,.content blockquote,.content td,.content th').forEach(e=>{
+ if(e.closest('pre,code')||e.querySelector('p,div,li,h1,h2,h3,h4,h5,h6,blockquote,table'))return;
+ const t=e.cloneNode(true);t.querySelectorAll('pre,code').forEach(n=>n.remove());
+ const text=t.textContent||'';if(text.trim())e.dir=rtlLetter.test(text)?'rtl':'ltr';
+});
+document.querySelectorAll('pre').forEach(p=>{let b=document.createElement('button');b.className='copy';b.textContent='Copy';b.onclick=async()=>{let t=p.querySelector('code')?.textContent||p.innerText.replace(/^Copy/,'');try{await navigator.clipboard.writeText(t)}catch(e){let a=document.createElement('textarea');a.value=t;document.body.append(a);a.select();document.execCommand('copy');a.remove()}b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1200)};p.prepend(b)});let q=document.getElementById('search');q.oninput=()=>{let s=q.value.toLowerCase();document.querySelectorAll('.message').forEach(m=>m.hidden=!m.textContent.toLowerCase().includes(s))};"""
 def data_image(a,archive):
     if a.get("mime") in IMAGE_TYPES:return "data:"+a["mime"]+";base64,"+base64.b64encode(archive.asset_bytes(a)).decode()
     return ""
-def render(record,archive,dest):
+def render(record,archive,dest,font_family="Tahoma",font_size=12):
     dest=Path(dest);dest.parent.mkdir(parents=True,exist_ok=True)
     assetsdir=dest.parent/(dest.stem+"_files")
     body=[]
@@ -331,17 +353,17 @@ def render(record,archive,dest):
             except Exception as e: attachments.append('<p class="notice">'+esc(e)+'</p>')
         content=clean(m["html"],pics) if m.get("html") else clean(markdown(m.get("text","")),pics)
         role="شما / You" if m["role"]=="user" else "دستیار / Assistant"
-        body.append(f'<section class="message {esc(m["role"])}" id="m{i}"><div class="role">{role} · {i}</div><div class="content" dir="auto">{content}</div>{"".join(attachments)}</section>')
+        body.append(f'<section class="message {esc(m["role"])}" id="m{i}"><div class="role">{role} · {i}</div><div class="content" dir="{text_direction(m.get("text",""))}">{content}</div>{"".join(attachments)}</section>')
     notices=record.get("warnings",[])+archive.validate(record)
     warn=("<aside class=notice dir=auto><strong>Validation notes</strong><ul>"+"".join("<li>"+esc(w)+"</li>" for w in dict.fromkeys(notices))+"</ul></aside>") if notices else ""
     csp="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
-    page=f"""<!doctype html><html lang="fa"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="{csp}"><title>{esc(record["title"])}</title><style>{CSS}</style></head><body><main><header><div class="meta">PROFESSIONAL BACKUP / LOCAL ARCHIVE</div><h1 dir="auto">{esc(record["title"])}</h1><div class="meta">{len(record["messages"])} messages · {esc(record["source"])} · {esc(record["status"])}</div><div class=tools><input id=search placeholder="جستجو در این گفتگو / Search"><button onclick="window.print()">Print / PDF</button></div></header>{warn}{"".join(body)}</main><script>{SCRIPT}</script></body></html>"""
+    page=f"""<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="{csp}"><title>{esc(record["title"])}</title><style>{font_css(font_family,font_size)}{CSS}</style></head><body><main><header><div class="meta">PROFESSIONAL BACKUP / LOCAL ARCHIVE</div><h1 dir="auto">{esc(record["title"])}</h1><div class="meta">{len(record["messages"])} messages · {esc(record["source"])} · {esc(record["status"])}</div><div class=tools><input id=search placeholder="جستجو در این گفتگو / Search"><button onclick="window.print()">Print / PDF</button></div></header>{warn}{"".join(body)}</main><script>{SCRIPT}</script></body></html>"""
     write_atomic(dest,page.encode())
     return dest
-def export_zip(record,archive,dest):
+def export_zip(record,archive,dest,font_family="Tahoma",font_size=12):
     dest=Path(dest)
     with tempfile.TemporaryDirectory() as d:
-        root=Path(d);render(record,archive,root/"conversation.html")
+        root=Path(d);render(record,archive,root/"conversation.html",font_family,font_size)
         write_atomic(root/"conversation.json",encode(record))
         # Raw binary attachments are already included in conversation_files.
         with zipfile.ZipFile(dest,"w",zipfile.ZIP_DEFLATED) as z:
