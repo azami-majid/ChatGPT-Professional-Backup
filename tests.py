@@ -122,7 +122,7 @@ class Tests(unittest.TestCase):
                 page.locator("#run").click()
                 page.locator("#question").click()
                 page.locator("#answer").click()
-                with page.expect_download() as dl:page.get_by_text("دانلود گزارش ساختار").click()
+                with page.expect_download() as dl:page.get_by_role("button",name="دانلود گزارش ساختار",exact=True).click()
                 f=self.root/"point.json";dl.value.save_as(str(f))
                 text=f.read_text(encoding="utf-8");report=json.loads(text)
                 self.assertEqual(len(report["samples"]),2)
