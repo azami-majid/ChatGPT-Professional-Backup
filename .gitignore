@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.build-venv/
+.venv/
+build/
+dist/
+delivery/
+Archive/
+BrowserProfile/
+*.spec
+PACKAGED-SMOKE-REPORT.json
+WINDOWS-TEST-REPORT.txt

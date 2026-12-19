@@ -1,0 +1,158 @@
+"""Browser capture through rendered UI only. No private API, credential or token reads."""
+from __future__ import annotations
+import base64, json, os, re, shutil, tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+from core import digest, render, IMAGE_TYPES
+
+SNAP = r"""async () => {
+ const nodes=[...document.querySelectorAll('[data-message-author-role]')].filter(n=>['user','assistant'].includes(n.getAttribute('data-message-author-role')));
+ const out=[];
+ for (const n of nodes) {
+   const role=n.getAttribute('data-message-author-role');
+   const turn=n.closest('[data-testid^="conversation-turn-"],article');
+   const id=n.getAttribute('data-message-id')||turn?.getAttribute('data-testid')||null;
+   const content=n.querySelector('.markdown, .whitespace-pre-wrap')||n;
+   const clone=n.cloneNode(true);
+   clone.querySelectorAll('button,textarea,input,form,script,style,[role="button"],[aria-hidden="true"]').forEach(x=>{if(!x.closest('pre,code'))x.remove()});
+   const images=[]; const links=[];
+   const orig=[...n.querySelectorAll('img')]; const copy=[...clone.querySelectorAll('img')];
+   for(let i=0;i<copy.length;i++){
+     let img=orig[i], key='image-'+i;
+     if(!img)continue;
+     let src=img.currentSrc||img.src||'';
+     if(!src)continue;
+     // Keep only an opaque local reference in stored HTML, not a signed image URL.
+     copy[i].setAttribute('src',key);copy[i].removeAttribute('srcset');
+     images.push({key,src,name:img.alt||'image-'+i, width:img.naturalWidth,height:img.naturalHeight});
+   }
+   for (const a of clone.querySelectorAll('a[href]')){
+      let u;try{u=new URL(a.getAttribute('href'),location.href)}catch(e){a.removeAttribute('href');continue}
+      const isFile=a.hasAttribute('download')||(/\/(backend-api\/)?(?:files|attachments|assets)\//i.test(u.pathname));
+      if(isFile){
+         links.push({key:'attachment-'+links.length,src:u.href,name:a.getAttribute('download')||a.textContent.trim()||'attachment'});
+         a.removeAttribute('href');
+      }else if(['http:','https:','mailto:'].includes(u.protocol))a.setAttribute('href',u.href);
+      else a.removeAttribute('href');
+   }
+   out.push({id,role,text:n.innerText||n.textContent||'',html:clone.innerHTML,images,links});
+ }
+ return out;
+}"""
+SCROLL = r"""({action, step})=>{
+ const n=document.querySelector('[data-message-author-role]')||document.querySelector('main');
+ let e=n; const candidates=[];
+ while(e){if(e.scrollHeight>e.clientHeight+30 && ['auto','scroll','overlay'].includes(getComputedStyle(e).overflowY))candidates.push(e);e=e.parentElement}
+ const s=candidates[0]||document.scrollingElement;
+ if(action==='top')s.scrollTop=0;
+ if(action==='down')s.scrollTop+=Math.max(150,s.clientHeight*step);
+ return {y:s.scrollTop,h:s.scrollHeight,v:s.clientHeight};
+}"""
+FETCH = r"""async ({src,maxBytes})=>{
+  try{
+    const u=new URL(src,location.href);
+    if(!(u.protocol==='data:'||u.protocol==='blob:'||u.origin===location.origin||(/(^|\.)oaiusercontent\.com$/.test(u.hostname)&&u.protocol==='https:')))return {error:'External resource not downloaded automatically'};
+    const resp=await fetch(u.href,{credentials:u.origin===location.origin?'same-origin':'omit',signal:AbortSignal.timeout(12000),redirect:'error'});
+    if(!resp.ok)return {error:'HTTP '+resp.status};
+    if(Number(resp.headers.get('content-length'))>maxBytes)return {error:'Asset exceeds size limit'};
+    const reader=resp.body.getReader(), chunks=[];let total=0;
+    while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>maxBytes){await reader.cancel();return {error:'Asset exceeds size limit'}}chunks.push(value)}
+    const blob=new Blob(chunks,{type:resp.headers.get('content-type')||'application/octet-stream'});
+    return await new Promise(resolve=>{const f=new FileReader();f.onload=()=>resolve({data:f.result});f.onerror=()=>resolve({error:'Read error'});f.readAsDataURL(blob)});
+  }catch(e){return {error:String(e).replace(/https?:\/\/\S+/g,'[URL]')}}
+}"""
+def browser_options():
+    if os.name=="nt":
+        return [{"channel":"msedge"},{"channel":"chrome"}]
+    for name in ("chromium","google-chrome","microsoft-edge"):
+        p=shutil.which(name)
+        if p:return [{"executable_path":p,"args":["--no-sandbox"]}]
+    return [{}]
+
+def start_context(p, profile):
+    errors=[]
+    for opts in browser_options():
+        try:return p.chromium.launch_persistent_context(str(profile),headless=False,**opts)
+        except Exception as e:errors.append(str(e))
+    raise RuntimeError("Edge/Chrome not available. Install Microsoft Edge. "+str(errors[-1])[:500])
+def start_headless(p):
+    errors=[]
+    for opts in browser_options():
+        try:return p.chromium.launch(headless=True,**opts)
+        except Exception as e:errors.append(str(e))
+    raise RuntimeError("No compatible browser for PDF. "+str(errors[-1])[:500])
+def is_chat(url):
+    u=urlsplit(url)
+    return u.scheme=="https" and u.hostname=="chatgpt.com" and bool(re.search(r"/c/[^/]+",u.path))
+
+def capture(page,archive,progress=lambda s:None,max_steps=1800,delay=180):
+    warnings=[]; messages={}; missing=set(); fallback=False; last=None; stable=0; bottom=False
+    def acquire(asset,is_image):
+        try:
+            r=page.evaluate(FETCH,{"src":asset["src"],"maxBytes":25*1024*1024})
+            if "data" not in r:raise ValueError(r.get("error"))
+            hdr,payload=r["data"].split(",",1); mime=hdr.split(";")[0][5:]
+            if is_image and mime not in IMAGE_TYPES: raise ValueError("Unsupported image format")
+            if not is_image and mime in ("text/html","application/json"):raise ValueError("Link did not return a downloadable file")
+            a=archive.asset(base64.b64decode(payload,validate=True),asset["name"],mime)
+            if is_image:a["source"]=asset["key"]
+            return a
+        except Exception as e:
+            missing.add(f"Unavailable {'image' if is_image else 'attachment'}: {asset['name'][:100]} ({str(e)[:120]})")
+            return None
+    # Go to the beginning before collecting, including older lazy-loaded messages.
+    for _ in range(8):
+        page.evaluate(SCROLL,{"action":"top","step":0.65});page.wait_for_timeout(max(delay,250))
+        s=page.evaluate(SCROLL,{"action":"read","step":0.65})
+        if last==s:break
+        last=s
+    last=None
+    for step in range(max_steps):
+        snapshot=page.evaluate(SNAP)
+        for n in snapshot:
+            mid=n["id"]
+            if not mid:
+                fallback=True;mid="fingerprint-"+digest((n["role"]+n["text"]).encode())
+            old=messages.get(mid)
+            # Update a partial DOM node if later materialized more fully.
+            if old and old["text"]==n["text"] and old.get("_shape")==n["html"]:continue
+            assets=[]
+            for a in n["images"]+n["links"]:
+                got=acquire(a,a in n["images"])
+                if got:assets.append(got)
+            messages[mid]={"id":mid,"role":n["role"],"text":n["text"],"html":n["html"],"assets":assets,"_shape":n["html"]}
+        s=page.evaluate(SCROLL,{"action":"read","step":0.65})
+        progress(f"Captured {len(messages)} messages | scroll {int(s['y'])}/{int(s['h'])}")
+        if s["y"]+s["v"]>=s["h"]-5 and s==last:stable+=1
+        else:stable=0
+        if stable>=3:bottom=True;break
+        last=s
+        page.evaluate(SCROLL,{"action":"down","step":0.65});page.wait_for_timeout(delay)
+    if not messages:raise RuntimeError("No supported chat message elements found. Open a conversation and retry.")
+    if not bottom:warnings.append("Scroll scan did not confirm the end; capture may be incomplete.")
+    if fallback:warnings.append("Some messages lacked stable IDs; identical messages may be merged.")
+    warnings += sorted(missing)
+    warnings.append("Browser capture reading displayed turns has no authoritative server message count; branches, collapsed content, interactive widgets, and inaccessible assets may be missing.")
+    for m in messages.values():m.pop("_shape",None)
+    url=page.url; match=re.search(r"/c/([^/?#]+)",urlsplit(url).path)
+    cid=match.group(1) if match else digest(url.encode())
+    title=page.title().strip()
+    if not title or title=="ChatGPT":title="Conversation "+cid[:12]
+    record={"id":cid,"title":title,"source":"browser-visible-ui","status":"unverified-browser","expected_count":None,"messages":list(messages.values()),"warnings":warnings}
+    record["warnings"]+=archive.validate(record)
+    return record
+
+def export_pdf(record,archive,dest):
+    from playwright.sync_api import sync_playwright
+    with tempfile.TemporaryDirectory() as d:
+        path=render(record,archive,Path(d)/"conversation.html")
+        with sync_playwright() as p:
+            b=start_headless(p)
+            try:
+                page=b.new_page()
+                page.route("**/*",lambda route:route.continue_() if route.request.url.startswith(("file:","data:")) else route.abort())
+                page.goto(path.as_uri(),wait_until="load")
+                page.evaluate("document.fonts.ready")
+                page.pdf(path=str(dest),print_background=True,prefer_css_page_size=True)
+            finally:b.close()
+    return Path(dest)

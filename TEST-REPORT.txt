@@ -1,0 +1,18 @@
+test_broken_branch (tests.Tests.test_broken_branch) ... ok
+test_html_sanitization (tests.Tests.test_html_sanitization) ... ok
+test_html_zip_and_integrity (tests.Tests.test_html_zip_and_integrity) ... ok
+test_import_incremental_and_branches (tests.Tests.test_import_incremental_and_branches) ... ok
+test_live_dom_fixture (tests.Tests.test_live_dom_fixture) ... skipped 'Browser executable unavailable in test host'
+test_pdf_long (tests.Tests.test_pdf_long) ... skipped 'Browser executable unavailable in test host'
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.975s
+
+OK (skipped=2)
+
+Python source compilation: PASS (four modules)
+JavaScript syntax checks: PASS (capture, scroll, asset fetch, HTML viewer)
+Test host: Linux, Python 3.12; chromium launcher present but actual browser binary absent.
+Actual signed-in ChatGPT capture, interactive Windows GUI, and Windows EXE build: NOT TESTED.
+Full CommonMark markdown-it-py dependency: NOT AVAILABLE on test host; fallback renderer tested.
+The Windows build script installs the full dependencies and requires the two browser tests to pass before packaging.
