@@ -70,7 +70,7 @@ class Tests(unittest.TestCase):
                 payload=base64.b64encode(PNG).decode()
                 html="""<title>Manual fixture</title><div id="scroll" style="height:500px;overflow:auto"><div id="pad" style="height:24000px;position:relative"></div></div><script>
                 const scroll=document.getElementById('scroll'), pad=document.getElementById('pad');
-                function show(){let first=Math.max(0,Math.floor(scroll.scrollTop/120)-3);pad.innerHTML='';for(let i=first;i<Math.min(200,first+20);i++){let el=document.createElement('article');el.style='position:absolute;top:'+(i*120)+'px;height:120px';el.innerHTML='<div data-message-author-role="'+(i%2?'assistant':'user')+'" data-message-id="msg'+i+'"><p>Manual '+i+'</p>'+(i===0?'<img alt="fixture.png" src="data:image/png;base64,PNG_DATA"><a download="fixture.txt" href="/files/fixture.txt">Attachment</a>':'')+'</div>';pad.append(el)}}scroll.onscroll=show;show();</script>""".replace("PNG_DATA",payload)
+                function show(){let first=Math.max(0,Math.floor(scroll.scrollTop/120)-3);pad.innerHTML='';for(let i=first;i<Math.min(200,first+20);i++){let el=document.createElement('article');el.style='position:absolute;top:'+(i*120)+'px;height:120px';el.setAttribute('data-turn-id','msg'+i);if(i%4<2){el.setAttribute('data-turn',i%2?'assistant':'user')}else{el.setAttribute('data-testid','conversation-turn-'+i)};el.innerHTML='<h5 class="sr-only">'+(i%2?'ChatGPT said:':'You said:')+'</h5><div class="'+(i%2?'markdown':'user-message-bubble')+'"><p>Manual '+i+'</p>'+(i===0?'<img alt="fixture.png" src="data:image/png;base64,PNG_DATA"><a download="fixture.txt" href="/files/fixture.txt">Attachment</a>':'')+'</div>';pad.append(el)}}scroll.onscroll=show;show();</script>""".replace("PNG_DATA",payload)
                 def respond(route):
                     url=route.request.url
                     if url=="https://chatgpt.com/c/manual-fixture":route.fulfill(status=200,content_type="text/html; charset=utf-8",body=html)
@@ -95,6 +95,30 @@ class Tests(unittest.TestCase):
                 self.assertEqual(self.a.validate(record),[])
                 self.assertIn("data:image/png;base64,",render(record,self.a,self.root/"manual.html").read_text(encoding="utf-8"))
                 print("Bookmark download and import: 200/200 messages, two verified assets, both passes agree.")
+            finally:b.close()
+    def test_layout_fallback_and_private_diagnostic(self):
+        from browser import SNAP,DIAGNOSTIC,start_headless
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            try:b=start_headless(p,"Google Chrome" if os.name=="nt" else "Auto")
+            except RuntimeError:
+                if os.getenv("REQUIRE_BROWSER_TESTS")!="1":self.skipTest("Browser executable unavailable in test host")
+                raise
+            try:
+                page=b.new_page()
+                page.set_content("""<nav><div data-role="user">IGNORE NAV</div></nav><main>
+                    <article data-turn="user" data-turn-id="new-user"><div class="user-message-bubble">Secret user text</div></article>
+                    <section data-turn-id="new-assistant" data-testid="conversation-turn-2"><h5 class="sr-only">ChatGPT said:</h5><div class="markdown">Secret assistant text</div></section>
+                    <article data-turn="user" data-turn-id="nested-legacy"><div data-message-author-role="user" data-message-id="old-user">Secret old text</div></article>
+                    <div data-testid="assistant-message" data-message-id="standalone">Secret standalone text</div></main>""")
+                rows=page.evaluate(SNAP)
+                self.assertEqual([(r["id"],r["role"]) for r in rows],[("new-user","user"),("new-assistant","assistant"),("old-user","user"),("standalone","assistant")])
+                self.assertNotIn("IGNORE NAV",json.dumps(rows))
+                diagnostic=page.evaluate(DIAGNOSTIC)
+                self.assertEqual(diagnostic["detectedTurns"],4)
+                dump=json.dumps(diagnostic)
+                self.assertNotIn("Secret",dump);self.assertNotIn("new-user",dump)
+                print("New and legacy layout: four unique turns; diagnostic contains no message text or IDs.")
             finally:b.close()
     def test_import_incremental_and_branches(self):
         r,f=self.load();self.assertEqual(len(r["messages"]),350);self.assertEqual(r["expected_count"],350)

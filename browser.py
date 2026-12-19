@@ -5,16 +5,58 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from core import digest, render, IMAGE_TYPES
 
+# Match old role attributes and newer article/section turn shells. Never inspect
+# React private state, account credentials, or navigation/sidebar text.
+FIND_TURNS = r"""() => {
+ const roles=new Set(['user','assistant']);
+ const roleSelector='[data-message-author-role="user"],[data-message-author-role="assistant"],[data-author-role="user"],[data-author-role="assistant"],[data-role="user"],[data-role="assistant"],[data-testid="user-message"],[data-testid="assistant-message"]';
+ const shellSelector='[data-turn="user"],[data-turn="assistant"],article[data-turn-id],section[data-turn-id],[data-testid^="conversation-turn"],[data-testid^="chat-turn"]';
+ function attrRole(e){
+   if(!e)return null;
+   for(const a of ['data-message-author-role','data-author-role','data-turn','data-role']){
+     const v=e.getAttribute(a);if(roles.has(v))return v;
+   }
+   const test=e.getAttribute('data-testid')||'';
+   if(/^(user|assistant)-message(?:-|$)/.test(test))return test.split('-')[0];
+   return null;
+ }
+ function shellRole(e){
+   let role=attrRole(e);if(role)return role;
+   for(const child of e.querySelectorAll(roleSelector)){role=attrRole(child);if(role)return role}
+   const heading=e.querySelector('h5.sr-only,h6.sr-only,h5.visually-hidden,h6.visually-hidden,[aria-label="You said:"],[aria-label="ChatGPT said:"]');
+   const label=(heading?.textContent||heading?.getAttribute('aria-label')||'').trim();
+   if(/^(you said|you:|شما گفتید|شما:)/i.test(label))return 'user';
+   if(/^(chatgpt said|chatgpt:|assistant:|chatgpt گفت|دستیار:)/i.test(label))return 'assistant';
+   if(e.querySelector('[data-testid="user-message"],.user-message-bubble,[class*="user-message-bubble"]'))return 'user';
+   if(e.querySelector('[data-testid="assistant-message"],.markdown,.prose,[class*="MarkdownRoot-"]'))return 'assistant';
+   return null;
+ }
+ const list=[];
+ const shells=[...document.querySelectorAll(shellSelector)].filter(e=>!e.closest('nav,aside,[role="navigation"]'));
+ for(const shell of shells){
+   if(shell.parentElement?.closest(shellSelector))continue;
+   const role=shellRole(shell);
+   if(!role)continue;
+   const children=[...shell.querySelectorAll(roleSelector)].filter(n=>attrRole(n)===role);
+   const unique=children.filter(n=>!children.some(p=>p!==n&&p.contains(n)));
+   // A turn may expose several blocks. Preserve the shell when necessary.
+   const node=unique.length===1?unique[0]:shell;
+   list.push({node,shell,role});
+ }
+ for(const node of document.querySelectorAll(roleSelector)){
+   if(node.closest(shellSelector)||node.closest('nav,aside,[role="navigation"]'))continue;
+   if(node.parentElement?.closest(roleSelector))continue;
+   const role=attrRole(node);if(role)list.push({node,shell:node.closest('article,section[data-turn-id]')||node,role});
+ }
+ list.sort((a,b)=>a.node===b.node?0:(a.node.compareDocumentPosition(b.node)&Node.DOCUMENT_POSITION_FOLLOWING?-1:1));
+ return list;
+}"""
 SNAP = r"""async () => {
- const nodes=[...document.querySelectorAll('[data-message-author-role]')].filter(n=>['user','assistant'].includes(n.getAttribute('data-message-author-role')));
+ const turns=FIND_TURNS_PLACEHOLDER();
  const out=[];
- for (const n of nodes) {
-   const role=n.getAttribute('data-message-author-role');
-   const turn=n.closest('[data-testid^="conversation-turn-"],article');
-   const id=n.getAttribute('data-message-id')||turn?.getAttribute('data-testid')||null;
-   const content=n.querySelector('.markdown, .whitespace-pre-wrap')||n;
+ for (const {node:n,shell:turn,role} of turns) {
+   const id=n.getAttribute('data-message-id')||turn?.getAttribute('data-message-id')||turn?.getAttribute('data-turn-id')||n.getAttribute('data-turn-id')||turn?.getAttribute('data-testid')||null;
    const clone=n.cloneNode(true);
-   clone.querySelectorAll('button,textarea,input,form,script,style,[role="button"],[aria-hidden="true"]').forEach(x=>{if(!x.closest('pre,code'))x.remove()});
    const images=[]; const links=[];
    const orig=[...n.querySelectorAll('img')]; const copy=[...clone.querySelectorAll('img')];
    for(let i=0;i<copy.length;i++){
@@ -22,10 +64,11 @@ SNAP = r"""async () => {
      if(!img)continue;
      let src=img.currentSrc||img.src||'';
      if(!src)continue;
-     // Keep only an opaque local reference in stored HTML, not a signed image URL.
      copy[i].setAttribute('src',key);copy[i].removeAttribute('srcset');
-     images.push({key,src,name:img.alt||'image-'+i, width:img.naturalWidth,height:img.naturalHeight});
+     images.push({key,src,name:img.alt||'image-'+i,width:img.naturalWidth,height:img.naturalHeight});
    }
+   clone.querySelectorAll('button,textarea,input,form,script,style,[role="button"],[aria-hidden="true"],h5.sr-only,h6.sr-only,[data-testid*="turn-actions"]').forEach(x=>{if(!x.closest('pre,code'))x.remove()});
+   const keys=new Set([...clone.querySelectorAll('img')].map(x=>x.getAttribute('src')));
    for (const a of clone.querySelectorAll('a[href]')){
       let u;try{u=new URL(a.getAttribute('href'),location.href)}catch(e){a.removeAttribute('href');continue}
       const isFile=a.hasAttribute('download')||(/\/(backend-api\/)?(?:files|attachments|assets)\//i.test(u.pathname));
@@ -35,19 +78,40 @@ SNAP = r"""async () => {
       }else if(['http:','https:','mailto:'].includes(u.protocol))a.setAttribute('href',u.href);
       else a.removeAttribute('href');
    }
-   out.push({id,role,text:n.innerText||n.textContent||'',html:clone.innerHTML,images,links});
+   out.push({id,role,text:clone.textContent||'',html:clone.innerHTML,images:images.filter(x=>keys.has(x.key)),links});
  }
  return out;
-}"""
+}""".replace("FIND_TURNS_PLACEHOLDER","("+FIND_TURNS+")")
 SCROLL = r"""({action, step})=>{
- const n=document.querySelector('[data-message-author-role]')||document.querySelector('main');
+ const turn=FIND_TURNS_PLACEHOLDER()[0]?.node;
+ const n=turn||document.querySelector('main');
  let e=n; const candidates=[];
  while(e){if(e.scrollHeight>e.clientHeight+30 && ['auto','scroll','overlay'].includes(getComputedStyle(e).overflowY))candidates.push(e);e=e.parentElement}
+ if(!candidates.length&&n&&!turn){
+   for(const x of n.querySelectorAll('div,section')){
+     if(x.scrollHeight>x.clientHeight+30&&x.clientHeight>200&&['auto','scroll','overlay'].includes(getComputedStyle(x).overflowY))candidates.push(x);
+   }
+   candidates.sort((a,b)=>b.clientHeight-a.clientHeight);
+ }
  const s=candidates[0]||document.scrollingElement;
  if(action==='top')s.scrollTop=0;
  if(action==='down')s.scrollTop+=Math.max(150,s.clientHeight*step);
  return {y:s.scrollTop,h:s.scrollHeight,v:s.clientHeight};
-}"""
+}""".replace("FIND_TURNS_PLACEHOLDER","("+FIND_TURNS+")")
+DIAGNOSTIC = r"""() => {
+ const selectors=['main','article','section','[data-message-author-role]','[data-turn]','[data-turn-id]','[data-message-id]','[data-author-role]','[data-role]','[data-testid^="conversation-turn"]','[data-testid^="chat-turn"]','[data-testid="user-message"]','[data-testid="assistant-message"]','.user-message-bubble','.markdown','.prose','[class*="MarkdownRoot-"]','[role="log"]'];
+ const counts=Object.fromEntries(selectors.map(s=>[s,document.querySelectorAll(s).length]));
+ const roleCounts={};
+ for(const attr of ['data-message-author-role','data-turn','data-author-role','data-role']){
+   roleCounts[attr]={user:document.querySelectorAll('['+attr+'="user"]').length,assistant:document.querySelectorAll('['+attr+'="assistant"]').length};
+ }
+ const shapes={};
+ for(const el of document.querySelectorAll('main article,main section,main [data-message-id],main [data-turn-id]')){
+   const names=el.getAttributeNames().filter(x=>x.startsWith('data-')||x.startsWith('aria-')).sort().join(',');
+   const key=el.tagName.toLowerCase()+':'+names;shapes[key]=(shapes[key]||0)+1;
+ }
+ return {format:'cgpb-diagnostic-v1',counts,roleCounts,shapes,detectedTurns:FIND_TURNS_PLACEHOLDER().length};
+}""".replace("FIND_TURNS_PLACEHOLDER","("+FIND_TURNS+")")
 FETCH = r"""async ({src,maxBytes})=>{
   try{
     const u=new URL(src,location.href);
@@ -116,6 +180,10 @@ def capture(page,archive,progress=lambda s:None,max_steps=1800,delay=180):
         except Exception as e:
             missing.add(f"Unavailable {'image' if is_image else 'attachment'}: {asset['name'][:100]} ({str(e)[:120]})")
             return None
+    # Give SPA layouts time to mount before attempting scroll discovery.
+    for _ in range(25):
+        if page.evaluate(SNAP):break
+        page.wait_for_timeout(400)
     # Go to the beginning before collecting, including older lazy-loaded messages.
     for _ in range(8):
         page.evaluate(SCROLL,{"action":"top","step":0.65});page.wait_for_timeout(max(delay,250))
@@ -145,7 +213,7 @@ def capture(page,archive,progress=lambda s:None,max_steps=1800,delay=180):
         last=s
         page.evaluate(SCROLL,{"action":"down","step":0.55})
         page.wait_for_timeout(max(delay,350) if s["y"]+s["v"]>=s["h"]-5 else delay)
-    if not messages:raise RuntimeError("No supported chat message elements found. Open a conversation and retry.")
+    if not messages:raise RuntimeError("No supported chat turns found. Layout counts: "+json.dumps(page.evaluate(DIAGNOSTIC),ensure_ascii=False))
     if not bottom:warnings.append("Scroll scan did not confirm the end; capture may be incomplete.")
     if fallback:warnings.append("Some messages lacked stable IDs; identical messages may be merged.")
     warnings += sorted(missing)
