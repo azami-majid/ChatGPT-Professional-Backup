@@ -15,7 +15,7 @@ if(document.getElementById(panelId)){alert('عملیات ذخیره قبلی ب�
 let stopped=false;
 const panel=document.createElement('div');panel.id=panelId;
 panel.style.cssText='position:fixed;bottom:18px;right:18px;z-index:2147483647;width:315px;max-width:90vw;background:#163e4d;color:white;padding:16px;border:1px solid #65aaa5;border-radius:12px;box-shadow:0 6px 25px #0005;font:14px/1.6 Tahoma,Arial,sans-serif;direction:rtl';
-const status=document.createElement('div');status.id='cgpb-status';status.textContent='آماده‌سازی آرشیو محلی (1.1.2)...';
+const status=document.createElement('div');status.id='cgpb-status';status.textContent='آماده‌سازی آرشیو محلی (1.1.3)...';
 const cancel=document.createElement('button');cancel.type='button';cancel.textContent='لغو';cancel.style.cssText='padding:7px 14px;margin:9px 0 0 8px;background:#fff;color:#163e4d;border:0;border-radius:5px;cursor:pointer';cancel.onclick=()=>{stopped=true;panel.remove()};
 panel.append(status,cancel);document.body.append(panel);
 const pause=ms=>new Promise(r=>setTimeout(r,ms)), messages=new Map(), assets=new Map(), warnings=new Set();
@@ -42,10 +42,11 @@ const getAsset=async(a,img)=>{
 };
 const fingerprint=async(s)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)))).map(x=>x.toString(16).padStart(2,'0')).join('');
 async function scan(pass){
- let last='',stable=0,topLast='',order=[],seen=new Set(),bottom=false;
- for(let i=0;i<8;i++){if(stopped)return {order,bottom};scroll({action:'top',step:0.55});await pause(300);const s=JSON.stringify(scroll({action:'read',step:0.55}));if(s===topLast)break;topLast=s}
+ let last='',stable=0,topLast='',order=[],seen=new Set(),bottom=false,top=false;
+ for(let i=0;i<8;i++){if(stopped)return {order,bottom};scroll({action:'top',step:0.55});await pause(300);const s=JSON.stringify(scroll({action:'read',step:0.55}));if(s===topLast){top=scroll({action:'read',step:0.55}).y<=5;break}topLast=s}
  for(let i=0;i<1800;i++){
-   if(stopped)return {order,bottom};
+   if(stopped)return {order,bottom,top};
+   if(location.pathname.match(/\/c\/([^/?#]+)/)?.[1]!==cid[1])throw Error('گفتگو در حین ذخیره تغییر کرد.');
    const snapshot=await snap();
    for(const n of snapshot){
      let id=n.id;
@@ -64,14 +65,14 @@ async function scan(pass){
    if(stable>=5){bottom=true;break}
    last=cur;scroll({action:'down',step:0.55});await pause(s.y+s.v>=s.h-5?350:200)
  }
- return {order,bottom};
+ return {order,bottom,top};
 }
 try{
  // React may mount the message list after the conversation route is visible.
  for(let i=0;i<25;i++){if(stopped)return;if((await snap()).length)break;status.textContent='در انتظار بارگذاری پیام‌ها...';await pause(400)}
  const first=await scan(1);if(stopped)return;
  const second=await scan(2);if(stopped)return;
- complete=first.bottom&&second.bottom;
+ complete=first.top&&second.top&&first.bottom&&second.bottom;
  if(!complete)warnings.add('Scroll scan did not confirm the end; capture may be incomplete.');
  if(fallback)warnings.add('Some messages had no stable ID; repeated identical messages may be merged.');
  const same=JSON.stringify(first.order)===JSON.stringify(second.order);
@@ -87,7 +88,7 @@ try{
  if(!ordered.length)throw Error('هیچ پیام قابل شناسایی یافت نشد. گزارش تشخیصی را دانلود کنید.');
  warnings.add('Browser scan covers displayed messages only. The server total, collapsed branches and inaccessible attachments cannot be verified.');
  const payload={format:'cgpb-browser-capture-v1',id:cid[1],title:document.title||'ChatGPT',observed_count:ordered.length,passes_agree:same,scroll_complete:complete,warnings:[...warnings],assets:Object.fromEntries([...assets.values()].map(a=>[a.hash,a])),messages:ordered.map(id=>messages.get(id))};
- status.textContent=ordered.length+' پیام آماده است؛ برای ذخیره فایل کلیک کنید.'+(same?'':' (هشدار: دو پیمایش متفاوت بودند)');
+ status.textContent=ordered.length+' پیام آماده است؛ '+ordered.filter(id=>messages.get(id).role==='user').length+' سؤال، '+ordered.filter(id=>messages.get(id).role==='assistant').length+' پاسخ. برای ذخیره فایل کلیک کنید.'+(same&&complete?'':' (هشدار: کامل بودن پیمایش تأیید نشد)');
  cancel.textContent='بستن';
  const download=document.createElement('button');download.id='cgpb-download';download.type='button';download.textContent='دانلود فایل آرشیو';download.style.cssText=cancel.style.cssText+';background:#c7e5e3;font-weight:bold';
  download.onclick=()=>{const blob=new Blob([JSON.stringify(payload)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ChatGPT-Capture-'+cid[1]+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);status.textContent='فایل JSON دانلود شد. آن را در نرم‌افزار Import کنید.'};
@@ -95,7 +96,7 @@ try{
 }catch(e){
  status.textContent='خطا: '+String(e.message||e);cancel.textContent='بستن';
  const diagnostic=document.createElement('button');diagnostic.id='cgpb-diagnostic';diagnostic.type='button';diagnostic.textContent='دانلود گزارش تشخیصی';diagnostic.style.cssText=cancel.style.cssText+';background:#c7e5e3';
- diagnostic.onclick=()=>{const info={...diag(),version:'1.1.2',observedMessages:messages.size};const blob=new Blob([JSON.stringify(info,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ChatGPT-Layout-Diagnostic.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);status.textContent='گزارش تشخیصی بدون متن گفتگو دانلود شد.'};
+ diagnostic.onclick=()=>{const info={...diag(),version:'1.1.3',observedMessages:messages.size};const blob=new Blob([JSON.stringify(info,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='ChatGPT-Layout-Diagnostic.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);status.textContent='گزارش تشخیصی بدون متن گفتگو دانلود شد.'};
  panel.append(diagnostic);
  const point=document.createElement('button');point.type='button';point.textContent='تشخیص با کلیک روی متن پیام';point.style.cssText=cancel.style.cssText;
  point.onclick=()=>{panel.remove();pointDiag()};panel.append(point)
@@ -131,7 +132,7 @@ POINT_DIAG=r"""() => {
    samples.push({kind:samples.length?'answer':'question',trail});
    if(samples.length===1){info.textContent='حالا روی متن یکی از پاسخ‌های ChatGPT کلیک کنید.';return}
    document.removeEventListener('click',pick,true);
-   const report={format:'cgpb-point-diagnostic-v1',version:'1.1.2',samples,
+   const report={format:'cgpb-point-diagnostic-v1',version:'1.1.3',samples,
        frames:document.querySelectorAll('iframe').length,
        openShadowHosts:[...document.querySelectorAll('*')].filter(e=>e.shadowRoot).length};
    info.textContent='آماده دانلود گزارش ساختاری بدون متن مکالمه.';
@@ -156,9 +157,9 @@ def write_bookmark_guide(path):
 <style>body{{font:16px/1.9 Tahoma,Arial;background:#edf3f5;color:#163e4d;margin:0}}main{{max-width:780px;margin:50px auto;background:white;padding:35px;border-radius:15px;box-shadow:0 8px 40px #17354314}}a.bookmark{{display:inline-block;background:#163e4d;color:white;padding:13px 22px;text-decoration:none;border-radius:8px;font-weight:bold;cursor:grab}}textarea{{width:100%;height:90px;direction:ltr;box-sizing:border-box}}button{{padding:8px 16px}}.note{{background:#fff4db;padding:12px;border-radius:8px}}</style>
 <main><h1>آرشیو از پروفایل اصلی مرورگر</h1><p>بدون نصب اکستنشن. فقط یک بار نشانک را اضافه کنید.</p>
 <ol><li>در Chrome با Ctrl+Shift+B نوار Bookmarks را نمایش دهید.</li><li>دکمه زیر را با ماوس روی نوار Bookmarks بکشید (روی آن کلیک نکنید).</li></ol>
-<p><a class="bookmark" id="bookmark" draggable="true" href="{esc(url)}">ذخیره گفتگوی ChatGPT</a></p>
+<p><a class="bookmark" id="bookmark" draggable="true" href="{esc(url)}">ذخیره گفتگوی ChatGPT (1.1.3)</a></p>
 <p>اگر کشیدن دکمه کار نکرد: نشانک جدید بسازید، URL زیر را کامل کپی و در قسمت URL نشانک وارد کنید.</p><textarea id="code" readonly>{esc(url)}</textarea><button onclick="let t=document.getElementById('code');t.focus();t.select();document.execCommand('copy')">کپی آدرس نشانک</button>
 <ol start="3"><li>در همان پروفایل اصلی خود، ChatGPT و گفتگوی موردنظر را باز کنید.</li><li>پس از پایان پاسخ، نشانک ذخیره گفتگو را بزنید و به مرورگر دست نزنید تا هر دو پیمایش تمام شوند.</li><li>در صفحه روی «دانلود فایل آرشیو» بزنید. فایل ChatGPT-Capture-....json را از طریق Import در برنامه باز کنید.</li></ol>
-<h2>اگر پیام‌ها شناخته نمی‌شوند</h2><p>این نشانک تشخیصی جداگانه را به نوار نشانک‌ها بکشید. در صفحه گفتگو اجرا کنید، روی متن یک سؤال و سپس روی متن یک پاسخ کلیک کنید و گزارش ساختاری را دانلود کنید. گزارش هیچ‌یک از متن‌ها یا مقادیر صفات را ذخیره نمی‌کند.</p><p><a class="bookmark" draggable="true" href="{esc(diagnostic_url)}">تشخیص ساختار پیام‌ها</a></p><p class="note">نسخه 1.1.2: اگر نشانک قبلی را دارید ابتدا آن را حذف کرده و همین نشانک جدید را جایگزین کنید. در صورت خطای عدم شناسایی پیام، «دانلود گزارش تشخیصی» را بزنید؛ گزارش فقط شمارش ساختار عناصر را دارد و هیچ متن گفتگو یا شناسه حسابی ندارد.</p><p class="note">نشانک تنها محتوای قابل مشاهده گفتگو را می‌خواند، فایل را محلی دانلود می‌کند و اطلاعاتی را به سرور آرشیو ارسال نمی‌کند. تعداد کل پیام‌های سمت سرور و شاخه‌های مخفی قابل تأیید نیستند.</p></main></html>"""
+<h2>اگر پیام‌ها شناخته نمی‌شوند</h2><p>این نشانک تشخیصی جداگانه را به نوار نشانک‌ها بکشید. در صفحه گفتگو اجرا کنید، روی متن یک سؤال و سپس روی متن یک پاسخ کلیک کنید و گزارش ساختاری را دانلود کنید. گزارش هیچ‌یک از متن‌ها یا مقادیر صفات را ذخیره نمی‌کند.</p><p><a class="bookmark" draggable="true" href="{esc(diagnostic_url)}">تشخیص ساختار پیام‌ها</a></p><p class="note">نسخه 1.1.3: اگر نشانک قبلی را دارید ابتدا آن را حذف کرده و همین نشانک جدید را جایگزین کنید. در صورت خطای عدم شناسایی پیام، «دانلود گزارش تشخیصی» را بزنید؛ گزارش فقط شمارش ساختار عناصر را دارد و هیچ متن گفتگو یا شناسه حسابی ندارد.</p><p class="note">نشانک تنها محتوای قابل مشاهده گفتگو را می‌خواند، فایل را محلی دانلود می‌کند و اطلاعاتی را به سرور آرشیو ارسال نمی‌کند. تعداد کل پیام‌های سمت سرور و شاخه‌های مخفی قابل تأیید نیستند.</p></main></html>"""
     write_atomic(path,document.encode("utf-8"))
     return path

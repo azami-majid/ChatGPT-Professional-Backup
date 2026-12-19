@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit, quote
 from datetime import datetime
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 MAX_ASSET = 100 * 1024 * 1024
 IMAGE_TYPES = {"image/png","image/jpeg","image/gif","image/webp","image/bmp","image/avif"}
 def digest(b): return hashlib.sha256(b).hexdigest()

@@ -32,9 +32,32 @@ FIND_TURNS = r"""() => {
    return null;
  }
  const list=[];
+ // New conversation transcript layout discovered from a privacy-preserving
+ // structural diagnostic. One virtual turn may contain many messages.
+ const transcriptSelector='[data-turn-transcript]';
+ const modernSelector='[data-user-message-bubble],[data-chatgpt-assistant-response]';
+ const modern=[];
+ for(const anchor of document.querySelectorAll(modernSelector)){
+   if(!anchor.closest(transcriptSelector)||anchor.closest('nav,aside,[role="navigation"],[hidden],[aria-hidden="true"]'))continue;
+   if(anchor.parentElement?.closest(modernSelector))continue;
+   const role=anchor.hasAttribute('data-user-message-bubble')?'user':'assistant';
+   const shell=role==='user'?(anchor.closest('[data-accepted-prompt-id]')||anchor.closest('[data-content-search-unit-key]')||anchor):anchor;
+   if(!shell.closest(transcriptSelector))continue;
+   if(modern.some(x=>x.shell===shell))continue;
+   const turn=shell.closest('[data-turn-key]');
+   const unit=shell.getAttribute('data-chatgpt-search-unit-key')||shell.getAttribute('data-content-search-unit-key')||
+       shell.getAttribute('data-accepted-prompt-id')||shell.querySelector('[data-content-search-unit-key]')?.getAttribute('data-content-search-unit-key')||
+       shell.querySelector('[data-dil-message-id]')?.getAttribute('data-dil-message-id')||
+       shell.closest('[data-transcript-key]')?.getAttribute('data-transcript-key');
+   const tid=turn?.getAttribute('data-turn-key')||'';
+   const id=unit?JSON.stringify(['transcript',role,tid,unit]):null;
+   modern.push({node:shell,shell,role,id:id&&id.length<=500?id:null,modern:true});
+ }
+ list.push(...modern);
+ const overlaps=e=>modern.some(m=>m.shell.contains(e)||e.contains(m.shell));
  const shells=[...document.querySelectorAll(shellSelector)].filter(e=>!e.closest('nav,aside,[role="navigation"]'));
  for(const shell of shells){
-   if(shell.parentElement?.closest(shellSelector))continue;
+   if(shell.parentElement?.closest(shellSelector)||overlaps(shell))continue;
    const role=shellRole(shell);
    if(!role)continue;
    const children=[...shell.querySelectorAll(roleSelector)].filter(n=>attrRole(n)===role);
@@ -44,7 +67,7 @@ FIND_TURNS = r"""() => {
    list.push({node,shell,role});
  }
  for(const node of document.querySelectorAll(roleSelector)){
-   if(node.closest(shellSelector)||node.closest('nav,aside,[role="navigation"]'))continue;
+   if(node.closest(shellSelector)||node.closest('nav,aside,[role="navigation"]')||overlaps(node))continue;
    if(node.parentElement?.closest(roleSelector))continue;
    const role=attrRole(node);if(role)list.push({node,shell:node.closest('article,section[data-turn-id]')||node,role});
  }
@@ -54,8 +77,8 @@ FIND_TURNS = r"""() => {
 SNAP = r"""async () => {
  const turns=FIND_TURNS_PLACEHOLDER();
  const out=[];
- for (const {node:n,shell:turn,role} of turns) {
-   const id=n.getAttribute('data-message-id')||turn?.getAttribute('data-message-id')||turn?.getAttribute('data-turn-id')||n.getAttribute('data-turn-id')||turn?.getAttribute('data-testid')||null;
+ for (const {node:n,shell:turn,role,id:modernId,modern} of turns) {
+   const id=modernId||n.getAttribute('data-message-id')||turn?.getAttribute('data-message-id')||turn?.getAttribute('data-turn-id')||n.getAttribute('data-turn-id')||turn?.getAttribute('data-testid')||null;
    const clone=n.cloneNode(true);
    const images=[]; const links=[];
    const orig=[...n.querySelectorAll('img')]; const copy=[...clone.querySelectorAll('img')];
@@ -66,6 +89,16 @@ SNAP = r"""async () => {
      if(!src)continue;
      copy[i].setAttribute('src',key);copy[i].removeAttribute('srcset');
      images.push({key,src,name:img.alt||'image-'+i,width:img.naturalWidth,height:img.naturalHeight});
+   }
+   // The new assistant envelope has an accessibility heading preceding
+   // the response body. Do not remove actual headings inside the answer.
+   if(modern)for(const child of [...clone.children])if(child.localName==='h4')child.remove();
+   // An image/attachment can be wrapped by a clickable button. Preserve
+   // only accessible media/link children instead of removing the payload.
+   for(const button of clone.querySelectorAll('button,[role="button"]')){
+     if(button.closest('pre,code'))continue;
+     const payload=[...button.querySelectorAll('img,a[download]')].filter(e=>!e.closest('[aria-hidden="true"],[hidden]'));
+     if(payload.length)button.replaceWith(...payload);
    }
    clone.querySelectorAll('button,textarea,input,form,script,style,[role="button"],[aria-hidden="true"],h5.sr-only,h6.sr-only,[data-testid*="turn-actions"]').forEach(x=>{if(!x.closest('pre,code'))x.remove()});
    const keys=new Set([...clone.querySelectorAll('img')].map(x=>x.getAttribute('src')));
@@ -78,13 +111,24 @@ SNAP = r"""async () => {
       }else if(['http:','https:','mailto:'].includes(u.protocol))a.setAttribute('href',u.href);
       else a.removeAttribute('href');
    }
-   out.push({id,role,text:clone.textContent||'',html:clone.innerHTML,images:images.filter(x=>keys.has(x.key)),links});
+   // Keep line boundaries for plain-text search/export and avoid copying
+   // application-specific attributes, styles or event handler strings.
+   const blocks=new Set(['p','div','section','article','li','pre','h1','h2','h3','h4','h5','h6','tr','blockquote','br']);
+   function plain(e){if(e.nodeType===3)return e.nodeValue||'';if(e.nodeType!==1)return '';if(e.localName==='br')return '\n';const s=[...e.childNodes].map(plain).join('');return blocks.has(e.localName)?s+'\n':s}
+   const text=plain(clone).trim();
+   for(const e of clone.querySelectorAll('*')){
+     for(const a of e.getAttributeNames()){
+       if(!['href','src','alt','title','dir','colspan','rowspan','class'].includes(a)||a==='class'&&e.localName!=='code')e.removeAttribute(a);
+     }
+   }
+   out.push({id,role,text,html:clone.innerHTML,images:images.filter(x=>keys.has(x.key)),links});
  }
  return out;
 }""".replace("FIND_TURNS_PLACEHOLDER","("+FIND_TURNS+")")
 SCROLL = r"""({action, step})=>{
  const turn=FIND_TURNS_PLACEHOLDER()[0]?.node;
- const n=turn||document.querySelector('main');
+ const host=turn?.closest('[data-app-action-timeline-scroll],[data-thread-reading]');
+ const n=host||turn||document.querySelector('[data-app-action-timeline-scroll][data-thread-reading]')||document.querySelector('main');
  let e=n; const candidates=[];
  while(e){if(e.scrollHeight>e.clientHeight+30 && ['auto','scroll','overlay'].includes(getComputedStyle(e).overflowY))candidates.push(e);e=e.parentElement}
  if(!candidates.length&&n&&!turn){
@@ -99,7 +143,7 @@ SCROLL = r"""({action, step})=>{
  return {y:s.scrollTop,h:s.scrollHeight,v:s.clientHeight};
 }""".replace("FIND_TURNS_PLACEHOLDER","("+FIND_TURNS+")")
 DIAGNOSTIC = r"""() => {
- const selectors=['main','article','section','[data-message-author-role]','[data-turn]','[data-turn-id]','[data-message-id]','[data-author-role]','[data-role]','[data-testid^="conversation-turn"]','[data-testid^="chat-turn"]','[data-testid="user-message"]','[data-testid="assistant-message"]','.user-message-bubble','.markdown','.prose','[class*="MarkdownRoot-"]','[role="log"]'];
+ const selectors=['main','article','section','[data-message-author-role]','[data-turn]','[data-turn-id]','[data-message-id]','[data-author-role]','[data-role]','[data-testid^="conversation-turn"]','[data-testid^="chat-turn"]','[data-testid="user-message"]','[data-testid="assistant-message"]','.user-message-bubble','.markdown','.prose','[class*="MarkdownRoot-"]','[role="log"]','[data-user-message-bubble]','[data-chatgpt-assistant-response]','[data-turn-transcript]','[data-virtualized-turn]','[data-thread-reading]'];
  const counts=Object.fromEntries(selectors.map(s=>[s,document.querySelectorAll(s).length]));
  const roleCounts={};
  for(const attr of ['data-message-author-role','data-turn','data-author-role','data-role']){

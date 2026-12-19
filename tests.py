@@ -78,9 +78,28 @@ class Tests(unittest.TestCase):
             try:
                 page=b.new_page(viewport={"width":900,"height":600},accept_downloads=True)
                 payload=base64.b64encode(PNG).decode()
-                html="""<title>Manual fixture</title><div id="scroll" style="height:500px;overflow:auto"><div id="pad" style="height:24000px;position:relative"></div></div><script>
+                # Reconstruct the reported transcript hierarchy: each virtual
+                # turn contains multiple separate prompt/assistant search units.
+                html="""<title>Manual fixture</title><main><div data-app-action-timeline-scroll data-thread-reading id="scroll" style="height:500px;overflow:auto"><div data-virtualized-turns-below><div id="pad" style="height:24000px;position:relative"></div></div></div></main><script>
                 const scroll=document.getElementById('scroll'), pad=document.getElementById('pad');
-                function show(){let first=Math.max(0,Math.floor(scroll.scrollTop/120)-3);pad.innerHTML='';for(let i=first;i<Math.min(200,first+20);i++){let el=document.createElement('article');el.style='position:absolute;top:'+(i*120)+'px;height:120px';el.setAttribute('data-turn-id','msg'+i);if(i%4<2){el.setAttribute('data-turn',i%2?'assistant':'user')}else{el.setAttribute('data-testid','conversation-turn-'+i)};el.innerHTML='<h5 class="sr-only">'+(i%2?'ChatGPT said:':'You said:')+'</h5><div class="'+(i%2?'markdown':'user-message-bubble')+'"><p>Manual '+i+'</p>'+(i===0?'<img alt="fixture.png" src="data:image/png;base64,PNG_DATA"><a download="fixture.txt" href="/files/fixture.txt">Attachment</a>':'')+'</div>';pad.append(el)}}scroll.onscroll=show;show();</script>""".replace("PNG_DATA",payload)
+                function show(){
+                  let first=Math.max(0,Math.floor(scroll.scrollTop/1200)-1);pad.innerHTML='';
+                  for(let g=first;g<Math.min(20,first+3);g++){
+                    let el=document.createElement('div');el.setAttribute('data-virtualized-turn','');el.style='position:absolute;top:'+(g*1200)+'px;height:1200px;width:100%';
+                    const parent=document.createElement('div');parent.setAttribute('data-turn-key','turn'+g);el.append(parent);
+                    const transcript=document.createElement('div');transcript.setAttribute('data-turn-transcript','');parent.append(transcript);
+                    for(let i=g*10;i<g*10+10;i++){
+                      const entry=document.createElement('div');entry.setAttribute('data-open','true');entry.style='height:120px';
+                      const assets=i===0?'<button><img alt="fixture.png" src="data:image/png;base64,PNG_DATA"></button><a download="fixture.txt" href="/files/fixture.txt">Attachment</a>':'';
+                      const text=i===2||i===4?'Repeated question':'Manual '+i;
+                      entry.innerHTML=i%2===0?
+                       '<div data-transcript-key="tr'+i+'"><div><h4>Question heading</h4><div data-accepted-prompt-id="p'+i+'" data-chatgpt-search-unit-key="msg'+i+'"><div data-content-search-unit-key="msg'+i+'"><div><div data-user-message-bubble data-user-message-has-prompt><div data-search-result-target><div dir="auto">'+text+'</div></div></div>'+assets+'</div></div><div><button>Ignore controls</button></div></div></div></div>':
+                       '<div data-transcript-key="tr'+i+'" data-local-conversation-final-assistant data-turn-response><div data-chatgpt-assistant-response data-final-response data-chatgpt-search-unit-key="msg'+i+'"><h4>Assistant heading</h4><div data-response-body><div data-markdown-copy><div data-dil-response data-dil-message-id="msg'+i+'" dir="auto"><p data-d-component="p">'+text+'</p><pre><code>print('+i+')</code></pre><h4>Real heading</h4></div></div></div></div></div>';
+                      transcript.append(entry)
+                    }
+                    pad.append(el)
+                  }
+                }scroll.onscroll=show;show();</script>""".replace("PNG_DATA",payload)
                 def respond(route):
                     url=route.request.url
                     if url=="https://chatgpt.com/c/manual-fixture":route.fulfill(status=200,content_type="text/html; charset=utf-8",body=html)
@@ -97,14 +116,19 @@ class Tests(unittest.TestCase):
                 with page.expect_download(timeout=30000) as dl:page.locator("#cgpb-download").click()
                 f=self.root/"browser-capture.json";dl.value.save_as(str(f))
                 data=json.loads(f.read_bytes());self.assertEqual(data["observed_count"],200)
-                self.assertEqual([m["id"] for m in data["messages"]],["msg"+str(i) for i in range(200)])
+                self.assertEqual([json.loads(m["id"]) for m in data["messages"]],[["transcript","assistant" if i%2 else "user","turn"+str(i//10),"msg"+str(i)] for i in range(200)])
+                self.assertEqual(len([m for m in data["messages"] if m["text"]=="Repeated question"]),2)
+                self.assertIn("Real heading",data["messages"][1]["text"])
+                self.assertIn("print(1)",data["messages"][1]["text"])
+                self.assertNotIn("Assistant heading",data["messages"][1]["text"])
+                self.assertNotIn("Ignore controls",data["messages"][0]["text"])
                 self.assertTrue(data["passes_agree"]);self.assertTrue(data["scroll_complete"])
                 result,_=import_export(f,self.a);self.assertEqual(result["saved"],1)
                 record=next(self.a.records());self.assertEqual(len(record["messages"]),200)
                 self.assertEqual(len(record["messages"][0]["assets"]),2)
                 self.assertEqual(self.a.validate(record),[])
                 self.assertIn("data:image/png;base64,",render(record,self.a,self.root/"manual.html").read_text(encoding="utf-8"))
-                print("Bookmark download and import: 200/200 messages, two verified assets, both passes agree.")
+                print("Reported transcript fixture: 200/200 messages including repeated prompts, two verified assets, both passes agree.")
             finally:b.close()
     def test_point_diagnostic_no_content(self):
         from playwright.sync_api import sync_playwright
