@@ -65,7 +65,7 @@ def browser_options(choice="Auto"):
     if choice not in ("Auto","Google Chrome","Microsoft Edge"):
         raise ValueError("Invalid browser selection")
     if os.name=="nt":
-        brands=["Google Chrome","Microsoft Edge"] if choice=="Auto" else [choice]
+        brands=["Microsoft Edge","Google Chrome"] if choice=="Auto" else [choice]
         opts=[]
         for brand in brands:
             is_chrome=brand=="Google Chrome"
@@ -89,9 +89,9 @@ def start_context(p, profile, choice="Auto", headless=False):
         except Exception as e:errors.append(str(e))
     detail=errors[-1][:400] if errors else "Executable not found"
     raise RuntimeError(f"مرورگر {choice} اجرا نشد. نصب بودن آن را بررسی کنید. مرورگر دیگری بدون اجازه باز نمی‌شود.\n{detail}")
-def start_headless(p):
+def start_headless(p,choice="Auto"):
     errors=[]
-    for opts in browser_options():
+    for opts in browser_options(choice):
         try:return p.chromium.launch(headless=True,**opts)
         except Exception as e:errors.append(str(e))
     raise RuntimeError("No compatible browser for PDF. "+str(errors[-1])[:500])
@@ -101,6 +101,8 @@ def is_chat(url):
 
 def capture(page,archive,progress=lambda s:None,max_steps=1800,delay=180):
     warnings=[]; messages={}; missing=set(); fallback=False; last=None; stable=0; bottom=False
+    # Wait for the DOM to catch up with scrolling, even on a busy Windows host.
+    delay=max(180,delay)
     def acquire(asset,is_image):
         try:
             r=page.evaluate(FETCH,{"src":asset["src"],"maxBytes":25*1024*1024})
@@ -139,9 +141,10 @@ def capture(page,archive,progress=lambda s:None,max_steps=1800,delay=180):
         progress(f"Captured {len(messages)} messages | scroll {int(s['y'])}/{int(s['h'])}")
         if s["y"]+s["v"]>=s["h"]-5 and s==last:stable+=1
         else:stable=0
-        if stable>=3:bottom=True;break
+        if stable>=5:bottom=True;break
         last=s
-        page.evaluate(SCROLL,{"action":"down","step":0.65});page.wait_for_timeout(delay)
+        page.evaluate(SCROLL,{"action":"down","step":0.55})
+        page.wait_for_timeout(max(delay,350) if s["y"]+s["v"]>=s["h"]-5 else delay)
     if not messages:raise RuntimeError("No supported chat message elements found. Open a conversation and retry.")
     if not bottom:warnings.append("Scroll scan did not confirm the end; capture may be incomplete.")
     if fallback:warnings.append("Some messages lacked stable IDs; identical messages may be merged.")

@@ -33,7 +33,7 @@ class Tests(unittest.TestCase):
         with patch("browser.os.name","nt"),patch("browser.os.environ",{}):
             self.assertEqual(browser_options("Google Chrome"),[{"channel":"chrome"}])
             self.assertEqual(browser_options("Microsoft Edge"),[{"channel":"msedge"}])
-            self.assertEqual([x["channel"] for x in browser_options()],["chrome","msedge"])
+            self.assertEqual([x["channel"] for x in browser_options()],["msedge","chrome"])
             class Broken:
                 def launch_persistent_context(self,*a,**kw):
                     self.called=kw["channel"];raise RuntimeError("not installed")
@@ -87,7 +87,7 @@ class Tests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         from browser import start_headless
         with sync_playwright() as p:
-            try:b=start_headless(p)
+            try:b=start_headless(p,"Google Chrome" if os.name=="nt" else "Auto")
             except RuntimeError:
                 if os.getenv("REQUIRE_BROWSER_TESTS")!="1":self.skipTest("Browser executable unavailable in test host")
                 raise
@@ -98,7 +98,7 @@ class Tests(unittest.TestCase):
                 const scroll=document.getElementById('scroll'), pad=document.getElementById('pad');
                 function show(){let first=Math.max(0,Math.floor(scroll.scrollTop/120)-3);pad.innerHTML='';for(let i=first;i<Math.min(200,first+20);i++){let el=document.createElement('article');el.style='position:absolute;top:'+(i*120)+'px;height:120px';el.innerHTML='<div data-message-author-role="'+(i%2?'assistant':'user')+'" data-message-id="msg'+i+'"><p>Virtual '+i+'</p></div>';pad.append(el)}}scroll.onscroll=show;show();</script>""")
                 r=capture(page,self.a,max_steps=150,delay=50)
-                self.assertEqual(len(r["messages"]),200);self.assertEqual(r["messages"][0]["id"],"msg0");self.assertEqual(r["messages"][-1]["id"],"msg199");self.assertEqual(r["status"],"unverified-browser")
+                self.assertEqual([m["id"] for m in r["messages"]],["msg"+str(i) for i in range(200)]);self.assertEqual(r["status"],"unverified-browser")
                 print("Virtualized DOM: 200/200 messages recovered.")
             finally:b.close()
 if __name__=="__main__":unittest.main()
