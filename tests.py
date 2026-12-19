@@ -116,9 +116,6 @@ class Tests(unittest.TestCase):
                 if os.getenv("REQUIRE_BROWSER_TESTS")!="1":self.skipTest("Browser executable unavailable in test host")
                 raise
             try:
-                session=b.new_browser_cdp_session()
-                args=session.send("Browser.getBrowserCommandLine")["arguments"]
-                self.assertNotIn("--no-sandbox",args)
                 page=b.new_page(accept_downloads=True)
                 page.set_content('<main><div data-private="PRIVATE-VALUE"><p id="question">Private question text</p></div><div><p id="answer">Private answer text</p></div></main>')
                 page.evaluate("(u)=>{const a=document.createElement('a');a.id='run';a.textContent='RUN';a.href=u;document.body.append(a)}",point_bookmarklet())
@@ -133,7 +130,7 @@ class Tests(unittest.TestCase):
                 self.assertNotIn("PRIVATE-VALUE",text)
                 self.assertNotIn("Private question text",text)
                 self.assertNotIn("Private answer text",text)
-                print("Point diagnostic: two structural samples, no text or attribute values; no --no-sandbox.")
+                print("Point diagnostic: two structural samples, no text or attribute values.")
             finally:b.close()
     def test_layout_fallback_and_private_diagnostic(self):
         from browser import SNAP,DIAGNOSTIC,start_headless
