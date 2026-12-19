@@ -7,6 +7,7 @@ from tkinter import ttk, filedialog, messagebox, font as tkfont
 from core import Archive, VERSION, import_export, render, export_zip, encode, write_atomic, safe_name, normalize_font
 from browser import capture, export_pdf, start_context, is_chat
 from manual import write_bookmark_guide, bookmarklet
+from native_preview import NativePreview, preview_text
 
 def open_system_browser(url):
     # Windows ShellExecute uses the user's normal browser association; no
@@ -80,10 +81,14 @@ class App(tk.Tk):
         for col,txt,w in [("name","Conversation / گفتگو",300),("count","پیام",65),("source","Source",125)]:self.tree.heading(col,text=txt,anchor="e");self.tree.column(col,width=w,anchor="e")
         ys=ttk.Scrollbar(left,orient="vertical",command=self.tree.yview);self.tree.configure(yscrollcommand=ys.set);ys.pack(side="right",fill="y");self.tree.pack(fill="both",expand=True)
         self.tree.bind("<<TreeviewSelect>>",self.show_details);self.tree.bind("<Double-1>",lambda e:self.preview())
-        self.details=tk.Text(right,wrap="word",width=36,height=8,font=(family,size),padx=16,pady=12,bg="white",fg="#173543",relief="flat")
-        self.detail_scroll=ttk.Scrollbar(right,orient="vertical",command=self.details.yview)
-        self.detail_scroll.pack(side="right",fill="y");self.details.configure(yscrollcommand=self.detail_scroll.set);self.details.pack(fill="both",expand=True)
-        self.details.tag_configure("rtl",justify="right");self.details.configure(state="disabled")
+        if os.name=="nt":
+            self.details=NativePreview(right,family,size)
+            self.details.pack(fill="both",expand=True)
+        else:
+            self.details=tk.Text(right,wrap="word",width=36,height=8,font=(family,size),padx=16,pady=12,bg="white",fg="#173543",relief="flat")
+            self.detail_scroll=ttk.Scrollbar(right,orient="vertical",command=self.details.yview)
+            self.detail_scroll.pack(side="right",fill="y");self.details.configure(yscrollcommand=self.detail_scroll.set);self.details.pack(fill="both",expand=True)
+            self.details.tag_configure("rtl",justify="right");self.details.configure(state="disabled")
         fontbar=ttk.Frame(footer,padding=(15,5));fontbar.pack(fill="x");self.fontbar=fontbar
         ttk.Label(fontbar,text="فونت نمایش و خروجی:").pack(side="right",padx=4)
         families=sorted({x for x in tkfont.families(self) if not x.startswith("@")} | {family,"Tahoma"},key=str.casefold)
@@ -147,14 +152,17 @@ class App(tk.Tk):
         s=self.tree.selection()
         return self.visible[int(s[0])] if s else None
     def set_details(self,s):
-        self.details.config(state="normal");self.details.delete("1.0","end");self.details.insert("1.0",s,"rtl");self.details.config(state="disabled");self.details.yview_moveto(0)
+        if os.name=="nt":self.details.set_text(s)
+        else:
+            self.details.config(state="normal");self.details.delete("1.0","end");self.details.insert("1.0",preview_text(s),"rtl");self.details.config(state="disabled");self.details.yview_moveto(0)
     def show_details(self,*args):
         r=self.selected()
         if not r:return
         self.set_details(details_text(r))
     def change_font(self,*args):
         family,size=normalize_font(self.font_family.get(),self.font_size.get())
-        self.details.configure(font=(family,size))
+        if os.name=="nt":self.details.set_font(family,size)
+        else:self.details.configure(font=(family,size))
         try:
             write_atomic(self.settings_path,encode({"font_family":family,"font_size":size}))
             self.status.set(f"فونت خروجی: {family} | {size} pt")
@@ -284,6 +292,12 @@ def smoke_test(report):
                         finally:ctx.close()
             gui=App(root/"gui");gui.withdraw();gui.archive.save(r);gui.refresh();gui.update_idletasks();gui.show_details()
             assert "SmokeStart" in gui.details.get("1.0","end") and "SmokeEnd" in gui.details.get("1.0","end")
+            if os.name=="nt":
+                gui.set_details("سلام دنیا در ChatGPT وارد Settings شو.\nEnglish only\nپایان")
+                assert gui.details.get_paragraph(0)==(2,True),gui.details.get_paragraph(0)
+                assert gui.details.get_paragraph(len("سلام دنیا در ChatGPT وارد Settings شو.")+1)==(2,False)
+                assert "سلام دنیا در ChatGPT وارد Settings شو." in gui.details.get()
+                result["native_bidi"]="PASS"
             gui.font_family.set("Arial");gui.font_size.set("15");gui.change_font()
             assert load_font_settings(gui.settings_path)==("Arial",15)
             # Exercise the actual mapped GUI (the old withdrawn smoke test
@@ -304,6 +318,13 @@ def smoke_test(report):
                 assert gui.body.winfo_rooty()+gui.body.winfo_height()<=gui.footer.winfo_rooty()+1
                 assert all(widget.winfo_width()>=widget.winfo_reqwidth()-1 for widget in gui.action_buttons)
                 layouts.append({"size":[gui.winfo_width(),gui.winfo_height()],"footer_height":gui.footer.winfo_height(),"buttons":len(gui.action_buttons)})
+            if os.name=="nt":
+                gui.set_details("سلام دنیا\nChatGPT\n"+"\n".join(f"پیام {i} marker-{i}" for i in range(350)))
+                gui.update_idletasks();gui.update()
+                assert gui.details.char_position(0)[0]>gui.details.char_position(3)[0], "Persian glyph positions not RTL"
+                assert gui.details.char_position(10)[0]<gui.details.char_position(14)[0], "Latin glyph positions not LTR"
+                assert "marker-349" in gui.details.get()
+                result["native_visual_order"]="PASS"
             gui.font_size.set("32");gui.change_font();gui.update_idletasks()
             gui.update()
             assert all(b.winfo_ismapped() and b.winfo_height()>=b.winfo_reqheight()-1 for b in gui.action_buttons)
